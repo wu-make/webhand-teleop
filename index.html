@@ -1,0 +1,243 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>WebHand-Teleop · 3D Hand-Gesture Robot Teleoperation & VLA Studio</title>
+    <meta
+      name="description"
+      content="Real-time browser-based hand-gesture teleoperation for 6-DOF 3D robotic arms, 16-DOF five-finger dexterous hands, and bimanual tasks with configurable-Hz VLA dataset recording."
+    />
+    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230b101b'/%3E%3Ccircle cx='32' cy='32' r='20' fill='none' stroke='%2338bdf8' stroke-width='4'/%3E%3Ccircle cx='32' cy='32' r='7' fill='%2310b981'/%3E%3C/svg%3E" />
+  </head>
+  <body>
+    <div id="app">
+      <!-- Top Bar -->
+      <header class="topbar">
+        <div class="brand">
+          <div class="brand-mark">
+            <span class="dot-cyan"></span>
+            <span class="dot-emerald"></span>
+          </div>
+          <div>
+            <h1 id="ui-title">WebHand-Teleop</h1>
+            <p id="ui-subtitle">3D 机械臂隔空手势遥操作与 VLA 数据采集平台</p>
+          </div>
+        </div>
+
+        <nav class="scene-tabs" id="scene-tabs" aria-label="Scenes"></nav>
+
+        <div class="topbar-actions">
+          <button id="btn-quick-cam" class="btn btn-primary">
+            <span class="status-dot" id="cam-dot"></span>
+            <span id="ui-quick-cam-label">开启摄像头</span>
+          </button>
+          <button id="btn-lang" class="btn btn-ghost" title="Switch Language">EN</button>
+          <button id="btn-toggle-sidebar" class="btn btn-ghost" title="Toggle Inspector">☰</button>
+        </div>
+      </header>
+
+      <!-- Main Workspace -->
+      <main class="workspace">
+        <!-- 3D Viewport -->
+        <section class="viewport-wrap">
+          <div id="viewport" class="viewport"></div>
+
+          <!-- Top-left floating scene info & hand badges -->
+          <div class="hud-top-left">
+            <div class="hud-card hud-scene-info">
+              <div class="hud-scene-header">
+                <span class="badge badge-cyan" id="hud-embodiment">ur6_parallel_gripper</span>
+                <span class="badge badge-muted" id="hud-fps">60 FPS</span>
+                <span class="badge badge-rec hidden" id="hud-rec-badge">● REC 0f</span>
+              </div>
+              <p id="hud-scene-tip" class="hud-tip"></p>
+            </div>
+
+            <div class="hud-hand-strip" id="hud-hand-strip">
+              <div class="hand-pill" id="pill-left">
+                <span class="hand-dot left"></span>
+                <span id="pill-left-text">L: --</span>
+              </div>
+              <div class="hand-pill" id="pill-right">
+                <span class="hand-dot right"></span>
+                <span id="pill-right-text">R: --</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Top-right camera presets -->
+          <div class="hud-top-right">
+            <div class="cam-preset-group">
+              <button class="chip" data-cam="iso" id="btn-cam-iso">等轴</button>
+              <button class="chip" data-cam="front" id="btn-cam-front">正面</button>
+              <button class="chip" data-cam="top" id="btn-cam-top">俯视</button>
+              <button class="chip" data-cam="side" id="btn-cam-side">侧面</button>
+            </div>
+            <button class="chip chip-action" id="btn-reset-scene">重置场景</button>
+          </div>
+
+          <!-- Bottom floating contextual bar (Digit 0-9 pad / Dance beat / Mouse controls) -->
+          <div class="hud-bottom-bar" id="hud-context-bar"></div>
+
+          <!-- Toast notification -->
+          <div class="toast hidden" id="toast"></div>
+        </section>
+
+        <!-- Right Inspector Sidebar -->
+        <aside class="sidebar" id="sidebar">
+          <!-- 1. Control Source & Camera Preview -->
+          <div class="panel">
+            <div class="panel-title">
+              <span id="lbl-control-mode">控制模式</span>
+              <span class="mono-dim" id="tracker-fps-label">CV: -- Hz</span>
+            </div>
+
+            <div class="segmented" id="mode-selector">
+              <button class="seg-btn" data-mode="webcam" id="btn-mode-webcam">摄像头手势</button>
+              <button class="seg-btn" data-mode="mouse" id="btn-mode-mouse">鼠标遥操作</button>
+              <button class="seg-btn active" data-mode="demo" id="btn-mode-demo">自动演示</button>
+            </div>
+
+            <div class="cam-preview-box">
+              <video id="webcam-video" playsinline muted></video>
+              <canvas id="webcam-overlay"></canvas>
+              <div class="cam-placeholder" id="cam-placeholder">
+                <span id="cam-status-text">点击「开启摄像头」激活 21 点手势追踪</span>
+              </div>
+            </div>
+
+            <div class="btn-row">
+              <button id="btn-cam-toggle" class="btn btn-primary btn-sm flex-1">开启摄像头</button>
+              <button id="btn-recenter" class="btn btn-secondary btn-sm">居中校准 (R)</button>
+            </div>
+
+            <div class="control-grid">
+              <label class="toggle-row">
+                <input type="checkbox" id="chk-mirror" checked />
+                <span id="lbl-mirror">镜像画面</span>
+              </label>
+
+              <label class="slider-row">
+                <div class="slider-head">
+                  <span id="lbl-smooth">平滑滤波 (One-Euro)</span>
+                  <span class="mono-val" id="val-smooth">0.45</span>
+                </div>
+                <input type="range" id="rng-smooth" min="0" max="1" step="0.05" value="0.45" />
+              </label>
+
+              <label class="slider-row">
+                <div class="slider-head">
+                  <span id="lbl-gain">工作空间灵敏度</span>
+                  <span class="mono-val" id="val-gain">1.00x</span>
+                </div>
+                <input type="range" id="rng-gain" min="0.6" max="1.6" step="0.05" value="1.0" />
+              </label>
+            </div>
+          </div>
+
+          <!-- 2. VLA Data Recording & Export -->
+          <div class="panel panel-vla">
+            <div class="panel-title">
+              <span id="lbl-vla-title">VLA 数据采集与导出</span>
+              <span class="mono-dim" id="vla-ep-id">episode_000001</span>
+            </div>
+
+            <label class="field">
+              <span class="field-label" id="lbl-instruction">任务语言指令 (Language Prompt)</span>
+              <input
+                type="text"
+                id="inp-instruction"
+                class="text-input"
+                value="pick up the colored cubes and place them inside the green target tray"
+              />
+            </label>
+
+            <div class="field-row">
+              <label class="field flex-1">
+                <span class="field-label" id="lbl-hz">采样频率 (Hz)</span>
+                <div class="hz-group">
+                  <select id="sel-hz-preset" class="select-input">
+                    <option value="10">10 Hz</option>
+                    <option value="20">20 Hz</option>
+                    <option value="30" selected>30 Hz</option>
+                    <option value="50">50 Hz</option>
+                    <option value="60">60 Hz</option>
+                    <option value="custom">Custom</option>
+                  </select>
+                  <input
+                    type="number"
+                    id="inp-hz-custom"
+                    class="num-input hidden"
+                    min="5"
+                    max="100"
+                    value="30"
+                  />
+                </div>
+              </label>
+
+              <label class="field flex-1">
+                <span class="field-label" id="lbl-format">导出格式</span>
+                <select id="sel-format" class="select-input">
+                  <option value="lerobot-zip" selected>LeRobot Bundle (.zip)</option>
+                  <option value="npz">NumPy VLA (.npz)</option>
+                  <option value="jsonl">RLDS Steps (.jsonl)</option>
+                  <option value="csv">Tabular (.csv)</option>
+                </select>
+              </label>
+            </div>
+
+            <div class="field">
+              <span class="field-label" id="lbl-save-dir">保存目录</span>
+              <div class="folder-picker-row">
+                <button id="btn-pick-folder" class="btn btn-secondary btn-sm">选择本地文件夹</button>
+                <span id="lbl-folder-name" class="folder-name">浏览器默认下载</span>
+              </div>
+            </div>
+
+            <label class="toggle-row">
+              <input type="checkbox" id="chk-rgb" checked />
+              <span id="lbl-include-rgb">同步录制 3D 相机 RGB 图像帧 (320×180)</span>
+            </label>
+
+            <div class="rec-stats" id="rec-stats">
+              <div class="stat-box">
+                <span class="stat-k">Frames</span>
+                <span class="stat-v" id="stat-frames">0</span>
+              </div>
+              <div class="stat-box">
+                <span class="stat-k">Eff. Hz</span>
+                <span class="stat-v" id="stat-hz">0.0</span>
+              </div>
+              <div class="stat-box">
+                <span class="stat-k">Duration</span>
+                <span class="stat-v" id="stat-dur">0.0s</span>
+              </div>
+              <div class="stat-box">
+                <span class="stat-k">RGB</span>
+                <span class="stat-v" id="stat-rgb">0</span>
+              </div>
+            </div>
+
+            <div class="btn-row">
+              <button id="btn-rec-toggle" class="btn btn-rec flex-1">开始录制 Episode</button>
+              <button id="btn-export" class="btn btn-emerald" disabled>保存数据</button>
+              <button id="btn-clear-rec" class="btn btn-ghost btn-sm" title="Clear Buffer">✕</button>
+            </div>
+          </div>
+
+          <!-- 3. Live Kinematics Telemetry -->
+          <div class="panel">
+            <div class="panel-title">
+              <span id="lbl-telemetry">实时运动学遥测</span>
+              <span class="mono-dim" id="telemetry-arm-count">1 Arm · 6-DOF</span>
+            </div>
+            <div class="telemetry-body" id="telemetry-body"></div>
+          </div>
+        </aside>
+      </main>
+    </div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
