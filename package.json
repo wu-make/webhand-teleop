@@ -1,0 +1,37 @@
+{
+  "name": "webhand-teleop",
+  "version": "1.0.0",
+  "description": "Browser-based real-time hand-gesture teleoperation for 3D robotic arms, dexterous hands, and bimanual tasks with configurable-Hz VLA dataset recording.",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit",
+    "postinstall": "node scripts/copy-mediapipe-assets.mjs"
+  },
+  "keywords": [
+    "robotics",
+    "teleoperation",
+    "vla",
+    "lerobot",
+    "threejs",
+    "mediapipe",
+    "hand-tracking",
+    "dexterous-hand",
+    "bimanual",
+    "embodied-ai"
+  ],
+  "author": "wu-make",
+  "license": "MIT",
+  "dependencies": {
+    "@mediapipe/tasks-vision": "^1.3.0",
+    "fflate": "^0.8.4",
+    "three": "^0.187.0"
+  },
+  "devDependencies": {
+    "@types/three": "^0.187.0",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.2"
+  }
+}
