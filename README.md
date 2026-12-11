@@ -162,7 +162,7 @@ webhand-teleop/
 │       ├── npyWriter.ts       # Pure-JS NumPy .npy v1.0 / .npz binary writer
 │       ├── dataRecorder.ts    # Configurable 5–100 Hz VLA episode sampler
 │       └── exporters.ts       # File System Access API & multi-format exporters
-└── .github/workflows/deploy.yml
+└── docs/                      # Real studio screenshots
 ```
 
 ## License
