@@ -57,8 +57,22 @@ body,
 .brand {
   display: flex;
   align-items: center;
-  gap: 10px;
-  min-width: 190px;
+  gap: 9px;
+  flex-shrink: 0;
+  max-width: 210px;
+}
+
+.brand > div {
+  min-width: 0;
+}
+
+.brand p {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  margin-top: 2px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .brand-mark {
@@ -120,10 +134,10 @@ body,
   border: 1px solid var(--border);
   background: rgba(22, 32, 54, 0.55);
   color: var(--text-muted);
-  padding: 6px 12px;
-  border-radius: 8px;
+  padding: 5px 9px;
+  border-radius: 7px;
   cursor: pointer;
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 500;
   white-space: nowrap;
   transition: all 0.16s ease;
@@ -372,6 +386,171 @@ body,
   background: rgba(16, 185, 129, 0.16);
   color: #34d399;
   border: 1px solid rgba(16, 185, 129, 0.4);
+}
+
+.badge-amber {
+  background: rgba(245, 158, 11, 0.2);
+  color: #fcd34d;
+  border: 1px solid rgba(245, 158, 11, 0.55);
+}
+
+.badge-arcade {
+  background: rgba(236, 72, 153, 0.2);
+  color: #f9a8d4;
+  border: 1px solid rgba(236, 72, 153, 0.55);
+}
+
+.chip-action.active-chip {
+  border-color: var(--cyan);
+  color: #f8fafc;
+  background: rgba(56, 189, 248, 0.18);
+}
+
+.chip-action.recording-vid {
+  border-color: var(--rose);
+  color: #fecdd3;
+  background: rgba(244, 63, 94, 0.26);
+}
+
+/* Live Wrist Eye-in-Hand Camera PiP */
+.wrist-pip-card {
+  position: absolute;
+  bottom: 14px;
+  left: 14px;
+  width: 226px;
+  background: rgba(7, 11, 20, 0.9);
+  border: 1px solid var(--border-bright);
+  border-radius: 10px;
+  overflow: hidden;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
+  z-index: 15;
+}
+
+.wrist-pip-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 8px;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  letter-spacing: 0.04em;
+  color: var(--cyan);
+  background: rgba(15, 23, 42, 0.92);
+  border-bottom: 1px solid var(--border);
+}
+
+.pip-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--emerald);
+  box-shadow: 0 0 6px var(--emerald);
+}
+
+.wrist-pip-card canvas {
+  display: block;
+  width: 224px;
+  height: 126px;
+  background: #060911;
+}
+
+/* Replay Scrubber Overlay */
+.replay-bar {
+  position: absolute;
+  bottom: 64px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  background: rgba(11, 16, 27, 0.92);
+  border: 1px solid var(--cyan);
+  border-radius: 10px;
+  padding: 7px 12px;
+  min-width: 340px;
+  z-index: 22;
+}
+
+.replay-bar input[type='range'] {
+  flex: 1;
+  accent-color: var(--cyan);
+}
+
+/* Episode Queue List */
+.episode-queue {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-height: 132px;
+  overflow-y: auto;
+  padding-top: 2px;
+}
+
+.ep-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  background: var(--bg-root);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  padding: 5px 7px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+}
+
+.ep-row-info {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.ep-row-title {
+  color: #f8fafc;
+  font-weight: 600;
+}
+
+.ep-row-sub {
+  color: var(--text-dim);
+  font-size: 10px;
+}
+
+.ep-row-actions {
+  display: flex;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.mini-btn {
+  border: 1px solid var(--border-bright);
+  background: var(--bg-elevated);
+  color: var(--text-main);
+  border-radius: 5px;
+  padding: 3px 6px;
+  font-size: 10px;
+  cursor: pointer;
+}
+
+.mini-btn:hover {
+  border-color: var(--cyan);
+}
+
+.piano-key-btn {
+  padding: 5px 9px;
+  border-radius: 7px;
+  border: 1px solid var(--border-bright);
+  background: var(--bg-elevated);
+  color: #f8fafc;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.piano-key-btn:hover {
+  border-color: var(--cyan);
+  background: rgba(56, 189, 248, 0.22);
 }
 
 .config-inline {

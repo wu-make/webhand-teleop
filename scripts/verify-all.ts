@@ -14,6 +14,7 @@ import {
   serializeEpisodeToJsonl,
   serializeEpisodeToLeRobotZip,
   serializeEpisodeToNpz,
+  serializeMultiEpisodeDatasetZip,
 } from '../src/data/exporters.ts';
 
 function assert(cond: boolean, msg: string): void {
@@ -117,6 +118,7 @@ for (let ms = 0; ms <= 1000; ms += 10) {
     [],
     { left: null, right: null },
     { reward: ms >= 800 ? 1.0 : 0.15, taskSuccess: ms >= 800 },
+    { drawerOpen: ms >= 600 ? 0.85 : 0, buttonPressed: ms >= 800 },
     () => ({ exterior: fakeExtJpg, wrist: fakeWristJpg })
   );
 }
@@ -124,25 +126,47 @@ const ep = rec.stop();
 assert(ep !== null && ep.frames.length >= 49 && ep.frames.length <= 52, `Unexpected frame count: ${ep?.frames.length}`);
 assert(ep!.meta.taskSuccess === true && ep!.meta.includeWristImage === true, 'Expected taskSuccess + dual wrist image');
 
+// Record a second episode to verify Multi-Episode Dataset packaging!
+rec.start('kitchen-vla', 7, 'webcam', 'open the kitchen drawer and toggle the power button', 0);
+for (let ms = 0; ms <= 400; ms += 20) {
+  rec.maybeSample(
+    ms,
+    'kitchen-vla',
+    7,
+    'webcam',
+    ep!.frames[0].arms,
+    [],
+    { left: null, right: null },
+    { reward: 0.5, taskSuccess: true },
+    { drawerOpen: 1.0, buttonPressed: true },
+    () => ({ exterior: fakeExtJpg, wrist: fakeWristJpg })
+  );
+}
+const ep2 = rec.stop();
+assert(ep2 !== null && rec.getQueue().length === 2, 'Expected 2 episodes in queue');
+
 const npzBytes = serializeEpisodeToNpz(ep!);
 const zipBytes = serializeEpisodeToLeRobotZip(ep!);
+const multiZipBytes = serializeMultiEpisodeDatasetZip(rec.getQueue());
 const jsonlBytes = serializeEpisodeToJsonl(ep!);
 const csvBytes = serializeEpisodeToCsv(ep!);
 
 writeFileSync('_verify.npz', npzBytes);
 writeFileSync('_verify.zip', zipBytes);
+writeFileSync('_verify_multi.zip', multiZipBytes);
 writeFileSync('_verify.jsonl', jsonlBytes);
 writeFileSync('_verify.csv', csvBytes);
 
 try {
   console.log(execFileSync('python', ['scripts/load_vla_dataset.py', '_verify.npz'], { encoding: 'utf8' }).trim());
   console.log(execFileSync('python', ['scripts/load_vla_dataset.py', '_verify.zip'], { encoding: 'utf8' }).trim());
+  console.log(execFileSync('python', ['scripts/load_vla_dataset.py', '_verify_multi.zip'], { encoding: 'utf8' }).trim());
   console.log(execFileSync('python', ['scripts/load_vla_dataset.py', '_verify.jsonl'], { encoding: 'utf8' }).trim());
   const csvLines = new TextDecoder().decode(csvBytes).trim().split('\n');
   assert(csvLines.length === ep!.frames.length + 1, `CSV line count mismatch: ${csvLines.length}`);
-  console.log(`   PASS: CSV verified (${csvLines.length} lines, ${csvBytes.length} bytes)`);
+  console.log(`   PASS: CSV & 2-Episode Multi-Dataset ZIP verified (${multiZipBytes.length} bytes)`);
 } finally {
-  for (const fn of ['_verify.npz', '_verify.zip', '_verify.jsonl', '_verify.csv']) {
+  for (const fn of ['_verify.npz', '_verify.zip', '_verify_multi.zip', '_verify.jsonl', '_verify.csv']) {
     if (existsSync(fn)) unlinkSync(fn);
   }
 }

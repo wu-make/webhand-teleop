@@ -514,6 +514,37 @@ export class RobotArm {
     this.gripperCommand = clamp(closure01, 0, 1);
   }
 
+  /** Directly applies recorded joint angles and gripper state during 3D episode replay. */
+  public applyReplayState(joints: number[], gripperClosure: number, handJoints?: number[]): void {
+    const n = Math.min(this.currentJoints.length, joints.length);
+    for (let i = 0; i < n; i++) {
+      this.currentJoints[i] = joints[i];
+      this.targetJoints[i] = joints[i];
+    }
+    this.gripperCommand = clamp(gripperClosure, 0, 1);
+    this.gripperState = this.gripperCommand;
+    if (this.gripper) {
+      this.gripper.setClosure(this.gripperState, this.isGrasping);
+    }
+    if (this.dexterousHand && handJoints && handJoints.length >= 16) {
+      this.dexterousHand.applyAngles(
+        {
+          thumbOpposition: handJoints[0] / 1.15,
+          thumbMcp: handJoints[1] / 0.95,
+          thumbIp: handJoints[2] / 1.1,
+          index: [handJoints[3] / 1.48, handJoints[4] / 1.62, handJoints[5] / 1.18],
+          middle: [handJoints[6] / 1.48, handJoints[7] / 1.62, handJoints[8] / 1.18],
+          ring: [handJoints[9] / 1.48, handJoints[10] / 1.62, handJoints[11] / 1.18],
+          pinky: [handJoints[12] / 1.48, handJoints[13] / 1.62, handJoints[14] / 1.18],
+          splay: handJoints[15],
+        },
+        1.0,
+        this.isGrasping
+      );
+    }
+    this.applyJointTransforms();
+  }
+
   public setFingerAngles(angles: FingerAngles): void {
     if (this.dexterousHand) {
       this.dexterousHand.applyAngles(angles, 0.38, this.isGrasping);

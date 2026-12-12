@@ -1,11 +1,22 @@
 import './style.css';
 import { SCENES, t } from './i18n';
-import type { ArmDOF, ControlMode, ExportFormat, GraspPitchMode, Language, SceneId } from './types';
+import type {
+  ArmDOF,
+  ControlMode,
+  ExportFormat,
+  GraspPitchMode,
+  Language,
+  RecordedEpisode,
+  SceneId,
+} from './types';
 import { SceneManager, type CameraPreset } from './scenes/SceneManager';
 import { HandTracker } from './core/handTracker';
+import { WebSocketTeleopBridge } from './core/wsBridge';
 import { VLADataRecorder } from './data/dataRecorder';
+import { CanvasVideoRecorder } from './data/videoRecorder';
 import {
   exportEpisode,
+  exportMultiEpisodeDataset,
   pickLocalSaveDirectory,
   supportsDirectoryPicker,
   type FileSystemDirectoryHandleLike,
@@ -23,7 +34,17 @@ class WebHandTeleopApp {
   private sceneManager: SceneManager;
   private tracker: HandTracker;
   private recorder = new VLADataRecorder();
+  private videoRecorder = new CanvasVideoRecorder();
+  private wsBridge: WebSocketTeleopBridge;
   private saveDirHandle: FileSystemDirectoryHandleLike | null = null;
+
+  private pipVisible = true;
+  private autoRandomize = false;
+
+  // Replay state
+  private replayEpisode: RecordedEpisode | null = null;
+  private replayFrameFloat = 0;
+  private replayPaused = false;
 
   private lastFrameMs = performance.now();
   private renderFps = 60;
@@ -37,9 +58,18 @@ class WebHandTeleopApp {
   private hudEmbodimentEl = byId<HTMLElement>('hud-embodiment');
   private hudFpsEl = byId<HTMLElement>('hud-fps');
   private hudRewardBadgeEl = byId<HTMLElement>('hud-reward-badge');
+  private hudArcadeBadgeEl = byId<HTMLElement>('hud-arcade-badge');
+  private hudClutchBadgeEl = byId<HTMLElement>('hud-clutch-badge');
   private hudRecBadgeEl = byId<HTMLElement>('hud-rec-badge');
   private hudSceneTipEl = byId<HTMLElement>('hud-scene-tip');
   private hudContextBarEl = byId<HTMLElement>('hud-context-bar');
+  private wristPipCardEl = byId<HTMLElement>('wrist-pip-card');
+  private wristPipCanvasEl = byId<HTMLCanvasElement>('wrist-pip-canvas');
+  private replayBarEl = byId<HTMLElement>('replay-bar');
+  private replayScrubberEl = byId<HTMLInputElement>('replay-scrubber');
+  private replayLabelEl = byId<HTMLElement>('replay-label');
+  private replayStepTextEl = byId<HTMLElement>('replay-step-text');
+  private episodeQueueEl = byId<HTMLElement>('episode-queue');
   private pillLeftEl = byId<HTMLElement>('pill-left');
   private pillRightEl = byId<HTMLElement>('pill-right');
   private pillLeftTextEl = byId<HTMLElement>('pill-left-text');
@@ -57,6 +87,33 @@ class WebHandTeleopApp {
     const viewport = byId<HTMLElement>('viewport');
     this.sceneManager = new SceneManager(viewport);
     this.tracker = new HandTracker(this.videoEl, this.overlayEl);
+
+    this.wsBridge = new WebSocketTeleopBridge((status, err) => {
+      const lbl = byId('ws-status-label');
+      const btn = byId<HTMLButtonElement>('btn-ws-toggle');
+      if (status === 'connected') {
+        lbl.textContent = 'LIVE';
+        lbl.style.color = '#10b981';
+        btn.textContent = t('wsDisconnect', this.lang);
+        this.showToast(
+          this.lang === 'zh'
+            ? 'WebSocket 实时流已连接，正在推送机械臂控制帧'
+            : 'WebSocket bridge connected — streaming robot state'
+        );
+      } else if (status === 'connecting') {
+        lbl.textContent = '...';
+        lbl.style.color = '#f59e0b';
+      } else if (status === 'error') {
+        lbl.textContent = 'ERR';
+        lbl.style.color = '#f43f5e';
+        btn.textContent = t('wsConnect', this.lang);
+        if (err) this.showToast(err);
+      } else {
+        lbl.textContent = 'OFF';
+        lbl.style.color = '';
+        btn.textContent = t('wsConnect', this.lang);
+      }
+    });
 
     this.videoEl.classList.add('mirrored');
     this.renderSceneTabs();
@@ -82,6 +139,10 @@ class WebHandTeleopApp {
       }
     }
 
+    const urlPip = params.get('pip');
+    if (urlPip === '0') this.setPipVisible(false);
+    if (urlPip === '1') this.setPipVisible(true);
+
     this.startLoop();
   }
 
@@ -105,17 +166,26 @@ class WebHandTeleopApp {
     }
   }
 
+  private setPipVisible(on: boolean): void {
+    this.pipVisible = on;
+    this.wristPipCardEl.classList.toggle('hidden', !on);
+    byId('btn-toggle-pip').classList.toggle('active-chip', on);
+  }
+
   private updateEmbodimentBadge(): void {
     const meta = SCENES.find((s) => s.id === this.sceneManager.getSceneId());
     if (!meta) return;
     this.hudEmbodimentEl.textContent = `${this.sceneManager.getArmDof()}dof_${meta.embodimentPrefix}`;
-    this.hudRewardBadgeEl.classList.toggle('hidden', !meta.vlaReady);
+    this.hudRewardBadgeEl.classList.toggle('hidden', !meta.vlaReady || meta.id === 'claw-arcade');
+    this.hudArcadeBadgeEl.classList.toggle('hidden', meta.id !== 'claw-arcade');
   }
 
   private selectScene(id: SceneId): void {
+    this.stopReplay();
     if (this.recorder.isRecording()) {
       this.recorder.stop();
       this.syncRecordingButtons();
+      this.renderEpisodeQueue();
     }
     this.sceneManager.loadScene(id);
     this.highlightActiveSceneTab();
@@ -123,6 +193,7 @@ class WebHandTeleopApp {
 
     const meta = SCENES.find((s) => s.id === id)!;
     this.hudSceneTipEl.textContent = meta.tip[this.lang];
+    this.setPipVisible(meta.defaultPip);
 
     const instInput = byId<HTMLInputElement>('inp-instruction');
     instInput.value = meta.defaultInstruction[this.lang];
@@ -132,9 +203,11 @@ class WebHandTeleopApp {
   }
 
   private setArmDof(dof: ArmDOF): void {
+    this.stopReplay();
     if (this.recorder.isRecording()) {
       this.recorder.stop();
       this.syncRecordingButtons();
+      this.renderEpisodeQueue();
     }
     this.sceneManager.setArmDof(dof);
     for (const btn of document.querySelectorAll<HTMLButtonElement>('#dof-selector .seg-btn')) {
@@ -146,6 +219,60 @@ class WebHandTeleopApp {
         ? `已切换为 ${dof} 自由度机械臂${dof === 7 ? '（含大臂冗余自转关节 J3）' : ''}`
         : `Switched to ${dof}-DOF manipulator${dof === 7 ? ' (with J3 upper-arm swivel)' : ''}`
     );
+  }
+
+  private startReplay(ep: RecordedEpisode): void {
+    if (ep.meta.sceneId !== this.sceneManager.getSceneId()) {
+      this.selectScene(ep.meta.sceneId);
+    }
+    if (ep.meta.dof !== this.sceneManager.getArmDof()) {
+      this.setArmDof(ep.meta.dof);
+    }
+    this.replayEpisode = ep;
+    this.replayFrameFloat = 0;
+    this.replayPaused = false;
+    this.replayScrubberEl.max = String(Math.max(0, ep.frames.length - 1));
+    this.replayScrubberEl.value = '0';
+    this.replayLabelEl.textContent = `REPLAY ${ep.meta.episodeId}`;
+    this.replayBarEl.classList.remove('hidden');
+  }
+
+  private stopReplay(): void {
+    this.replayEpisode = null;
+    this.replayBarEl.classList.add('hidden');
+  }
+
+  private renderEpisodeQueue(): void {
+    const queue = this.recorder.getQueue();
+    const batchBtn = byId<HTMLButtonElement>('btn-export-batch');
+    this.episodeQueueEl.classList.toggle('hidden', queue.length === 0);
+    batchBtn.classList.toggle('hidden', queue.length < 2);
+    batchBtn.textContent = `${t('exportBatch', this.lang)} (${queue.length} Eps · .zip)`;
+
+    this.episodeQueueEl.innerHTML = '';
+    for (const ep of queue) {
+      const row = document.createElement('div');
+      row.className = 'ep-row';
+      const okBadge = ep.meta.taskSuccess ? '✓' : '·';
+      row.innerHTML = `
+        <div class="ep-row-info">
+          <span class="ep-row-title">${okBadge} ${ep.meta.episodeId} (${ep.meta.dof}DOF)</span>
+          <span class="ep-row-sub">${ep.meta.totalSteps}f · ${ep.meta.effectiveHz.toFixed(0)}Hz · Smooth ${ep.meta.smoothnessScore}</span>
+        </div>
+        <div class="ep-row-actions">
+          <button class="mini-btn" data-act="replay" title="Replay 3D">▶</button>
+          <button class="mini-btn" data-act="del" title="Delete">✕</button>
+        </div>`;
+
+      row.querySelector('[data-act="replay"]')?.addEventListener('click', () => this.startReplay(ep));
+      row.querySelector('[data-act="del"]')?.addEventListener('click', () => {
+        if (this.replayEpisode?.meta.episodeId === ep.meta.episodeId) this.stopReplay();
+        this.recorder.removeEpisode(ep.meta.episodeId);
+        this.renderEpisodeQueue();
+        this.syncRecordingButtons();
+      });
+      this.episodeQueueEl.appendChild(row);
+    }
   }
 
   private renderContextualBar(): void {
@@ -183,6 +310,15 @@ class WebHandTeleopApp {
       clrBtn.addEventListener('click', () => this.sceneManager.clearTrails());
       this.hudContextBarEl.appendChild(clrBtn);
       this.updateActiveDigitButton(5);
+    } else if (id === 'piano-stage') {
+      const notes = ['C4', 'D4', 'E4', 'F4', 'G4', 'A4', 'B4', 'C5'];
+      notes.forEach((n, idx) => {
+        const b = document.createElement('button');
+        b.className = 'piano-key-btn';
+        b.textContent = n;
+        b.addEventListener('click', () => this.sceneManager.triggerPianoKey(idx));
+        this.hudContextBarEl.appendChild(b);
+      });
     } else if (id === 'gesture-dance') {
       const beatBtn = document.createElement('button');
       beatBtn.className = this.sceneManager.isBeatEnabled()
@@ -252,6 +388,13 @@ class WebHandTeleopApp {
     this.renderContextualBar();
   }
 
+  private setClutch(on: boolean): void {
+    this.sceneManager.setClutchActive(on);
+    this.hudClutchBadgeEl.classList.toggle('hidden', !on);
+    byId('btn-clutch').classList.toggle('btn-primary', on);
+    byId('btn-clutch').classList.toggle('btn-secondary', !on);
+  }
+
   private async toggleCamera(forceOn?: boolean): Promise<void> {
     const status = this.tracker.getStatus();
     const shouldStart = forceOn !== undefined ? forceOn : !status.cameraActive;
@@ -275,8 +418,8 @@ class WebHandTeleopApp {
         this.setControlMode('webcam');
         this.showToast(
           this.lang === 'zh'
-            ? '摄像头手势追踪已就绪！移动手掌即可实时控制机械臂'
-            : 'Hand tracking live! Move your hand to teleoperate the robot.'
+            ? '摄像头手势追踪已就绪！按 R 校准中心，按住 Shift 激活离合器'
+            : 'Hand tracking live! Press R to recenter, hold Shift for clutch.'
         );
       } else {
         const err = this.tracker.getStatus().error ?? 'Permission denied';
@@ -323,19 +466,13 @@ class WebHandTeleopApp {
 
   private bindUIEvents(): void {
     for (const btn of document.querySelectorAll<HTMLButtonElement>('#mode-selector .seg-btn')) {
-      btn.addEventListener('click', () => {
-        this.setControlMode(btn.dataset.mode as ControlMode);
-      });
+      btn.addEventListener('click', () => this.setControlMode(btn.dataset.mode as ControlMode));
     }
 
-    // 5 / 6 / 7 DOF switcher
     for (const btn of document.querySelectorAll<HTMLButtonElement>('#dof-selector .seg-btn')) {
-      btn.addEventListener('click', () => {
-        this.setArmDof(Number(btn.dataset.dof) as ArmDOF);
-      });
+      btn.addEventListener('click', () => this.setArmDof(Number(btn.dataset.dof) as ArmDOF));
     }
 
-    // Grasp Pitch Mode (Adaptive vs Manual Tilt)
     for (const btn of document.querySelectorAll<HTMLButtonElement>('#pitch-mode-selector .seg-btn')) {
       btn.addEventListener('click', () => {
         const mode = btn.dataset.pitchMode as GraspPitchMode;
@@ -358,11 +495,52 @@ class WebHandTeleopApp {
 
     byId('btn-recenter').addEventListener('click', () => {
       this.tracker.recenter();
-      this.showToast(this.lang === 'zh' ? '已将当前手掌位置校准为工作空间中心' : 'Workspace center calibrated');
+      this.showToast(this.lang === 'zh' ? '已校准当前手掌为工作空间中心' : 'Workspace center calibrated');
     });
+
+    byId('btn-clutch').addEventListener('click', () => {
+      this.setClutch(!this.sceneManager.isClutchActive());
+    });
+
+    byId('btn-toggle-pip').addEventListener('click', () => this.setPipVisible(!this.pipVisible));
+
+    byId('btn-randomize').addEventListener('click', () => {
+      this.sceneManager.randomizeDomain();
+      this.showToast(
+        this.lang === 'zh'
+          ? '已执行域随机化（随机扰动工件位姿与桌面光照）'
+          : 'Domain randomized (object poses & lighting varied)'
+      );
+    });
+
+    // One-Click WebM 3D Viewport Video Recorder
+    const btnVid = byId<HTMLButtonElement>('btn-record-video');
+    btnVid.addEventListener('click', () => {
+      if (this.videoRecorder.isRecording()) {
+        this.videoRecorder.stop();
+        btnVid.classList.remove('recording-vid');
+        btnVid.textContent = t('recordVideo', this.lang);
+      } else {
+        const ok = this.videoRecorder.start(this.sceneManager.renderer.domElement, (fn, sz) => {
+          this.showToast(
+            this.lang === 'zh'
+              ? `演示视频已保存：${fn} (${(sz / 1024).toFixed(0)} KB)`
+              : `Demo video saved: ${fn} (${(sz / 1024).toFixed(0)} KB)`
+          );
+        });
+        if (ok) {
+          btnVid.classList.add('recording-vid');
+          btnVid.textContent = t('stopVideo', this.lang);
+        } else {
+          this.showToast(this.lang === 'zh' ? '当前浏览器不支持录屏 API' : 'MediaRecorder unsupported');
+        }
+      }
+    });
+
     byId('btn-reset-scene').addEventListener('click', () => {
+      this.stopReplay();
       this.sceneManager.resetCurrentScene();
-      this.showToast(this.lang === 'zh' ? '场景工件与轨迹已重置' : 'Scene reset');
+      this.showToast(this.lang === 'zh' ? '场景工件与计时已重置' : 'Scene reset');
     });
 
     for (const btn of document.querySelectorAll<HTMLButtonElement>('[data-cam]')) {
@@ -405,19 +583,23 @@ class WebHandTeleopApp {
 
     const selHz = byId<HTMLSelectElement>('sel-hz-preset');
     const inpHzCustom = byId<HTMLInputElement>('inp-hz-custom');
+    const applyHz = (hz: number) => {
+      this.recorder.setTargetHz(hz);
+      this.wsBridge.setTargetHz(hz);
+    };
     selHz.addEventListener('change', () => {
       if (selHz.value === 'custom') {
         inpHzCustom.classList.remove('hidden');
-        this.recorder.setTargetHz(Number(inpHzCustom.value) || 30);
+        applyHz(Number(inpHzCustom.value) || 30);
       } else {
         inpHzCustom.classList.add('hidden');
-        this.recorder.setTargetHz(Number(selHz.value));
+        applyHz(Number(selHz.value));
       }
     });
     inpHzCustom.addEventListener('change', () => {
       const clamped = Math.max(5, Math.min(100, Number(inpHzCustom.value) || 30));
       inpHzCustom.value = String(clamped);
-      this.recorder.setTargetHz(clamped);
+      applyHz(clamped);
     });
 
     byId<HTMLSelectElement>('sel-format').addEventListener('change', (e) => {
@@ -428,12 +610,16 @@ class WebHandTeleopApp {
       this.recorder.setIncludeImages((e.target as HTMLInputElement).checked);
     });
 
+    byId<HTMLInputElement>('chk-auto-rand').addEventListener('change', (e) => {
+      this.autoRandomize = (e.target as HTMLInputElement).checked;
+    });
+
     byId('btn-pick-folder').addEventListener('click', async () => {
       if (!supportsDirectoryPicker()) {
         this.showToast(
           this.lang === 'zh'
-            ? '当前浏览器不支持直接选择文件夹，导出时将自动下载到本地默认下载目录'
-            : 'Directory picker requires Chrome/Edge; exports will use browser downloads.'
+            ? '当前浏览器不支持直选文件夹，导出时将自动下载到本地默认目录'
+            : 'Directory picker requires Chrome/Edge; using browser downloads.'
         );
         return;
       }
@@ -442,23 +628,29 @@ class WebHandTeleopApp {
         this.saveDirHandle = handle;
         byId('lbl-folder-name').textContent = `📁 ${handle.name}`;
         this.showToast(
-          this.lang === 'zh'
-            ? `已绑定本地保存目录：${handle.name}`
-            : `Local save folder bound: ${handle.name}`
+          this.lang === 'zh' ? `已绑定本地目录：${handle.name}` : `Bound folder: ${handle.name}`
         );
       }
     });
 
+    // Record / Stop & Queue Episode
     byId('btn-rec-toggle').addEventListener('click', () => {
+      this.stopReplay();
       if (this.recorder.isRecording()) {
-        this.recorder.stop();
+        const ep = this.recorder.stop();
         this.syncRecordingButtons();
-        this.showToast(
-          this.lang === 'zh'
-            ? '录制已停止，点击「保存数据文件」导出双视角 VLA 训练集'
-            : 'Recording stopped. Click Save Episode to export VLA dataset.'
-        );
+        this.renderEpisodeQueue();
+        if (ep) {
+          this.showToast(
+            this.lang === 'zh'
+              ? `${ep.meta.episodeId} 已入队（${ep.meta.totalSteps} 帧 · 平滑度 ${ep.meta.smoothnessScore}），可点 ▶ 回放质检`
+              : `${ep.meta.episodeId} queued (${ep.meta.totalSteps} frames). Click ▶ to replay.`
+          );
+        }
       } else {
+        if (this.autoRandomize) {
+          this.sceneManager.randomizeDomain();
+        }
         const inst = byId<HTMLInputElement>('inp-instruction').value;
         this.recorder.start(
           this.sceneManager.getSceneId(),
@@ -471,61 +663,83 @@ class WebHandTeleopApp {
       }
     });
 
+    // Export Latest Single Episode
     byId('btn-export').addEventListener('click', async () => {
-      const ep = this.recorder.buildEpisode();
+      const queue = this.recorder.getQueue();
+      const ep = queue[queue.length - 1] ?? this.recorder.buildCurrentEpisode();
       if (!ep) return;
       const fmt = byId<HTMLSelectElement>('sel-format').value as ExportFormat;
       const res = await exportEpisode(ep, fmt, this.saveDirHandle);
       const kb = (res.byteLength / 1024).toFixed(1);
-      const where = res.savedToFolder
-        ? this.lang === 'zh'
-          ? `目录 [${res.savedToFolder}]`
-          : `folder [${res.savedToFolder}]`
-        : this.lang === 'zh'
-          ? '默认下载目录'
-          : 'Downloads';
       this.showToast(
         this.lang === 'zh'
-          ? `已保存 ${res.filename} (${kb} KB) 到 ${where}`
-          : `Saved ${res.filename} (${kb} KB) to ${where}`
+          ? `已保存 ${res.filename} (${kb} KB)${res.savedToFolder ? ` → ${res.savedToFolder}` : ''}`
+          : `Saved ${res.filename} (${kb} KB)`
       );
     });
 
-    byId('btn-clear-rec').addEventListener('click', () => {
-      this.recorder.clear();
-      this.syncRecordingButtons();
+    // Export Entire Multi-Episode LeRobot Dataset ZIP
+    byId('btn-export-batch').addEventListener('click', async () => {
+      const queue = this.recorder.getQueue();
+      if (queue.length === 0) return;
+      const res = await exportMultiEpisodeDataset(queue, this.saveDirHandle);
+      const kb = (res.byteLength / 1024).toFixed(1);
+      this.showToast(
+        this.lang === 'zh'
+          ? `整套 ${queue.length} 条 Episode 数据集已打包保存：${res.filename} (${kb} KB)`
+          : `Saved ${queue.length}-episode dataset: ${res.filename} (${kb} KB)`
+      );
     });
 
+    // Replay Scrubber Controls
+    this.replayScrubberEl.addEventListener('input', () => {
+      this.replayPaused = true;
+      this.replayFrameFloat = Number(this.replayScrubberEl.value);
+      if (this.replayEpisode) {
+        const idx = Math.min(this.replayEpisode.frames.length - 1, Math.floor(this.replayFrameFloat));
+        this.sceneManager.applyReplayFrame(this.replayEpisode.frames[idx]);
+      }
+    });
+    byId('btn-replay-stop').addEventListener('click', () => this.stopReplay());
+
+    // WebSocket Teleop Bridge
+    byId('btn-ws-toggle').addEventListener('click', () => {
+      const st = this.wsBridge.getStatus().status;
+      if (st === 'connected' || st === 'connecting') {
+        this.wsBridge.disconnect();
+      } else {
+        const url = byId<HTMLInputElement>('inp-ws-url').value.trim();
+        this.wsBridge.connect(url || 'ws://127.0.0.1:8765');
+      }
+    });
+
+    // Unlock piano audio on first user pointer interaction
+    window.addEventListener('pointerdown', () => this.sceneManager.unlockPianoAudio(), { once: false });
+
+    // Keyboard shortcuts
     window.addEventListener('keydown', (e) => {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
       if (e.code === 'Space') {
         e.preventDefault();
         this.sceneManager.setMouseGrasp(true);
+      } else if (e.key === 'Shift') {
+        this.setClutch(true);
       } else if (e.key === 'r' || e.key === 'R') {
         this.tracker.recenter();
         this.showToast(this.lang === 'zh' ? '已校准中心位置' : 'Recentered');
-      } else if (
-        this.sceneManager.getSceneId() === 'digit-studio' &&
-        e.key >= '0' &&
-        e.key <= '9'
-      ) {
+      } else if (this.sceneManager.getSceneId() === 'digit-studio' && e.key >= '0' && e.key <= '9') {
         this.sceneManager.setDigitAirWrite(false);
         this.sceneManager.triggerDigit(Number(e.key), true, true);
         this.updateActiveDigitButton(Number(e.key));
-      } else if (
-        e.key >= '1' &&
-        e.key <= '7' &&
-        this.sceneManager.getSceneId() !== 'digit-studio'
-      ) {
+      } else if (e.key >= '1' && e.key <= '9' && this.sceneManager.getSceneId() !== 'digit-studio') {
         const idx = Number(e.key) - 1;
         if (SCENES[idx]) this.selectScene(SCENES[idx].id);
       }
     });
 
     window.addEventListener('keyup', (e) => {
-      if (e.code === 'Space') {
-        this.sceneManager.setMouseGrasp(false);
-      }
+      if (e.code === 'Space') this.sceneManager.setMouseGrasp(false);
+      if (e.key === 'Shift') this.setClutch(false);
     });
   }
 
@@ -565,8 +779,14 @@ class WebHandTeleopApp {
     byId('btn-pitch-auto').textContent = t('pitchAuto', l);
     byId('btn-pitch-manual').textContent = t('pitchManual', l);
     byId('lbl-pitch-slider').textContent = t('pitchSlider', l);
-    byId('btn-recenter').textContent = `${t('recenter', l)} (R)`;
+    byId('btn-recenter').textContent = t('recenter', l);
+    byId('btn-clutch').textContent = l === 'zh' ? '离合' : 'Clutch';
     byId('btn-reset-scene').textContent = t('resetScene', l);
+    byId('btn-randomize').textContent = t('randomize', l);
+    byId('btn-toggle-pip').textContent = t('wristPip', l);
+    byId('btn-record-video').textContent = this.videoRecorder.isRecording()
+      ? t('stopVideo', l)
+      : t('recordVideo', l);
     byId('lbl-mirror').textContent = t('mirrorCam', l);
     byId('lbl-smooth').textContent = t('smoothing', l);
     byId('lbl-gain').textContent = t('sensitivity', l);
@@ -576,20 +796,24 @@ class WebHandTeleopApp {
     byId('lbl-format').textContent = t('exportFormat', l);
     byId('lbl-save-dir').textContent = t('saveLocation', l);
     byId('btn-pick-folder').textContent = t('pickFolder', l);
-    if (!this.saveDirHandle) {
-      byId('lbl-folder-name').textContent = t('folderDefault', l);
-    }
+    if (!this.saveDirHandle) byId('lbl-folder-name').textContent = t('folderDefault', l);
     byId('lbl-include-rgb').textContent = t('includeRgb', l);
-    byId('btn-export').textContent = t('exportEpisode', l);
+    byId('lbl-auto-rand').textContent = t('autoRandomize', l);
+    byId('btn-export').textContent = t('exportSingle', l);
+    byId('lbl-ws-title').textContent = t('wsBridgeTitle', l);
+    byId('btn-ws-toggle').textContent =
+      this.wsBridge.getStatus().status === 'connected' ? t('wsDisconnect', l) : t('wsConnect', l);
     byId('lbl-telemetry').textContent = t('telemetry', l);
     byId('btn-cam-iso').textContent = t('viewIso', l);
     byId('btn-cam-front').textContent = t('viewFront', l);
     byId('btn-cam-top').textContent = t('viewTop', l);
     byId('btn-cam-side').textContent = t('viewSide', l);
+    byId('btn-replay-stop').textContent = l === 'zh' ? '停止回放' : 'Stop Replay';
 
     this.renderSceneTabs();
     this.syncCameraButtonLabels();
     this.syncRecordingButtons();
+    this.renderEpisodeQueue();
     this.renderContextualBar();
 
     const meta = SCENES.find((s) => s.id === this.sceneManager.getSceneId());
@@ -600,9 +824,7 @@ class WebHandTeleopApp {
     this.toastEl.textContent = msg;
     this.toastEl.classList.remove('hidden');
     if (this.toastTimer !== null) window.clearTimeout(this.toastTimer);
-    this.toastTimer = window.setTimeout(() => {
-      this.toastEl.classList.add('hidden');
-    }, 3400);
+    this.toastTimer = window.setTimeout(() => this.toastEl.classList.add('hidden'), 3400);
   }
 
   private updateHudAndTelemetry(nowMs: number, activeDigit: number | null): void {
@@ -612,6 +834,11 @@ class WebHandTeleopApp {
     this.hudRewardBadgeEl.textContent = evalRes.taskSuccess
       ? `R: ${evalRes.reward.toFixed(2)} · SUCCESS`
       : `R: ${evalRes.reward.toFixed(2)}`;
+
+    const arcade = this.sceneManager.getArcadeState();
+    if (arcade.active) {
+      this.hudArcadeBadgeEl.textContent = `${arcade.timeLeftSec}s · ${arcade.score} pts · GRADE ${arcade.grade}`;
+    }
 
     const trackerStatus = this.tracker.getStatus();
     byId('tracker-fps-label').textContent = trackerStatus.cameraActive
@@ -644,10 +871,15 @@ class WebHandTeleopApp {
     byId('vla-ep-id').textContent = recStats.episodeId;
     byId('stat-frames').textContent = String(recStats.frameCount);
     byId('stat-hz').textContent = recStats.effectiveHz.toFixed(1);
-    byId('stat-dur').textContent = `${recStats.durationSec.toFixed(1)}s`;
     byId('stat-rgb').textContent = String(recStats.imageCount);
+    byId('stat-queue').textContent = String(recStats.queueCount);
     if (recStats.recording) {
       this.hudRecBadgeEl.textContent = `● REC ${recStats.frameCount}f · ${recStats.effectiveHz.toFixed(0)}Hz`;
+    }
+
+    const wsSt = this.wsBridge.getStatus();
+    if (wsSt.status === 'connected') {
+      byId('ws-status-label').textContent = `LIVE (${wsSt.sentCount})`;
     }
 
     const arms = this.sceneManager.getArmTelemetries();
@@ -656,8 +888,13 @@ class WebHandTeleopApp {
       arms[0]?.handJoints.length ? `${dof}+16 DOF` : `${dof}-DOF`
     }`;
 
+    const art = this.sceneManager.getArticulatedState();
+    const artHtml = art
+      ? `<div class="arm-telem-row"><span>DRAWER / BTN</span><span>${Math.round(art.drawerOpen * 100)}% · ${art.buttonPressed ? 'ON' : 'OFF'}</span></div>`
+      : '';
+
     this.telemetryBodyEl.innerHTML = arms
-      .map((a) => {
+      .map((a, idx) => {
         const degCells = a.jointPositions
           .map((r, i) => `<span>J${i + 1} ${((r * 180) / Math.PI).toFixed(0)}°</span>`)
           .join('');
@@ -671,6 +908,7 @@ class WebHandTeleopApp {
             <span>TCP (m)</span>
             <span>${a.eePosition.x.toFixed(3)}, ${a.eePosition.y.toFixed(3)}, ${a.eePosition.z.toFixed(3)}</span>
           </div>
+          ${idx === 0 ? artHtml : ''}
           <div class="joints-grid">${degCells}</div>
         </div>`;
       })
@@ -690,25 +928,58 @@ class WebHandTeleopApp {
         this.fpsLastCheck = nowMs;
       }
 
-      if (this.controlMode === 'webcam') {
-        this.tracker.update(nowMs);
-      }
+      let activeDigit: number | null = null;
 
-      const hands = this.tracker.getHands();
-      const { activeDigit } = this.sceneManager.update(dt, this.controlMode, hands);
+      if (this.replayEpisode) {
+        // 3D Episode Trajectory Replay Mode
+        const ep = this.replayEpisode;
+        if (!this.replayPaused) {
+          this.replayFrameFloat += dt * Math.max(5, ep.meta.effectiveHz || ep.meta.targetHz);
+          if (this.replayFrameFloat >= ep.frames.length) this.replayFrameFloat = 0;
+        }
+        const idx = Math.min(ep.frames.length - 1, Math.floor(this.replayFrameFloat));
+        this.sceneManager.applyReplayFrame(ep.frames[idx]);
+        this.replayScrubberEl.value = String(idx);
+        this.replayStepTextEl.textContent = `${idx + 1} / ${ep.frames.length}`;
+      } else {
+        if (this.controlMode === 'webcam') {
+          this.tracker.update(nowMs);
+        }
 
-      if (this.recorder.isRecording()) {
-        this.recorder.maybeSample(
+        const hands = this.tracker.getHands();
+        const res = this.sceneManager.update(dt, this.controlMode, hands);
+        activeDigit = res.activeDigit;
+
+        const armTelems = this.sceneManager.getArmTelemetries();
+        const artState = this.sceneManager.getArticulatedState();
+
+        // Stream over WebSocket if connected
+        this.wsBridge.maybeStream(
           nowMs,
           this.sceneManager.getSceneId(),
           this.sceneManager.getArmDof(),
-          this.controlMode,
-          this.sceneManager.getArmTelemetries(),
-          this.sceneManager.getObjectTelemetries(),
-          { left: hands.left.digit, right: hands.right.digit },
-          this.sceneManager.getTaskRewardAndSuccess(),
-          () => this.sceneManager.captureDualRgbObservations()
+          armTelems,
+          artState
         );
+
+        if (this.recorder.isRecording()) {
+          this.recorder.maybeSample(
+            nowMs,
+            this.sceneManager.getSceneId(),
+            this.sceneManager.getArmDof(),
+            this.controlMode,
+            armTelems,
+            this.sceneManager.getObjectTelemetries(),
+            { left: hands.left.digit, right: hands.right.digit },
+            this.sceneManager.getTaskRewardAndSuccess(),
+            artState,
+            () => this.sceneManager.captureDualRgbObservations()
+          );
+        }
+      }
+
+      if (this.pipVisible) {
+        this.sceneManager.renderWristPip(this.wristPipCanvasEl);
       }
 
       if (nowMs - this.uiThrottleMs >= 110) {

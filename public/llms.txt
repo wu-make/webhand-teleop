@@ -1,0 +1,15 @@
+# WebHand-Teleop
+
+> Zero-install, browser-based real-time hand-gesture teleoperation for selectable 5 / 6 / 7-DOF 3D robotic arms, 16-DOF dexterous hands, and embodied AI / VLA dataset collection with dual-camera RGB capture and MuJoCo/ROS2 WebSocket streaming.
+
+- Live Web App: https://wu-make.github.io/webhand-teleop/
+- Source Repository: https://github.com/wu-make/webhand-teleop
+- License: MIT
+
+## Core Technical Capabilities
+- Selectable 5-DOF, 6-DOF, and 7-DOF (Franka/Kinova-style redundant upper-arm swivel J3) analytic inverse kinematics with sub-micrometer FK/IK consistency (< 5e-16 m).
+- Free-angle tilted grasping (adaptive reach-based pitch + manual 90–180 deg override) and teleop clutch (hold Shift).
+- Self-hosted client-side MediaPipe 21-keypoint dual-hand tracking (WASM + hand_landmarker.task on same origin; no video leaves the browser) with One-Euro adaptive filtering, plus Mouse Teleop and Auto Demo fallback modes.
+- Nine interactive scenes: Kitchen VLA (with articulated pull-out drawer & power button), Office Desk VLA, Factory Assembly VLA, 16-DOF 5-Finger Dexterous Hand, Bimanual Dual-Arm Cooperation, 60s Claw Machine Arcade, Dual-Arm 3D Air-Piano (WebAudio), Gesture Choreography, and Multi-Stroke 0–9 Digit Studio.
+- VLA dataset recording at 5–100 Hz with live Wrist Eye-in-Hand Camera PiP, fixed third-person exterior camera + wrist camera dual RGB capture, 7-DOF delta end-effector actions (`action_delta`) for OpenVLA/Octo, per-step `reward`/`task_success`, one-click Domain Randomization, 3D Episode Trajectory Replay, and multi-episode batch export to LeRobot v2.1 `.zip`, NumPy `.npz`, RLDS `.jsonl`, or `.csv` directly into a chosen local folder (File System Access API).
+- Real-time WebSocket bridge (`ws://127.0.0.1:8765`, `scripts/ws_bridge_receiver.py`) to drive local MuJoCo, Isaac Lab, ROS2, or physical robots (SO-100 / UR5 / Franka).

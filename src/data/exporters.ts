@@ -362,10 +362,130 @@ export function serializeEpisodeToLeRobotZip(episode: RecordedEpisode): Uint8Arr
   return zipSync(files, { level: 1 });
 }
 
+/**
+ * Packages an entire queue of multiple episodes into one unified LeRobot v2.1 dataset (.zip).
+ */
+export function serializeMultiEpisodeDatasetZip(episodes: RecordedEpisode[]): Uint8Array {
+  if (episodes.length === 1) return serializeEpisodeToLeRobotZip(episodes[0]);
+  const first = episodes[0];
+  const { stateNames, actionNames, deltaActionNames } = buildFeatureNames(first);
+
+  const uniqueTasks: string[] = [];
+  const taskMap = new Map<string, number>();
+  for (const ep of episodes) {
+    if (!taskMap.has(ep.meta.languageInstruction)) {
+      taskMap.set(ep.meta.languageInstruction, uniqueTasks.length);
+      uniqueTasks.push(ep.meta.languageInstruction);
+    }
+  }
+
+  const totalFrames = episodes.reduce((s, e) => s + e.meta.totalSteps, 0);
+  const features: Record<string, unknown> = {
+    'observation.state': { dtype: 'float32', shape: [first.meta.stateDim], names: stateNames },
+    action: { dtype: 'float32', shape: [first.meta.actionDim], names: actionNames },
+    action_delta: { dtype: 'float32', shape: [first.meta.deltaActionDim], names: deltaActionNames },
+    reward: { dtype: 'float32', shape: [1] },
+  };
+  if (episodes.some((e) => e.meta.includeImages)) {
+    features['observation.images.exterior'] = { dtype: 'image', shape: [180, 320, 3], names: ['height', 'width', 'channel'] };
+  }
+  if (episodes.some((e) => e.meta.includeWristImage)) {
+    features['observation.images.wrist'] = { dtype: 'image', shape: [180, 320, 3], names: ['height', 'width', 'channel'] };
+  }
+
+  const infoJson = {
+    codebase_version: 'v2.1-webhand-multi',
+    robot_type: first.meta.embodiment,
+    dof: first.meta.dof,
+    fps: first.meta.targetHz,
+    total_episodes: episodes.length,
+    total_frames: totalFrames,
+    total_tasks: uniqueTasks.length,
+    success_rate: Number(
+      (episodes.filter((e) => e.meta.taskSuccess).length / Math.max(1, episodes.length)).toFixed(3)
+    ),
+    features,
+    created_at: new Date().toISOString(),
+  };
+
+  const tasksJsonl =
+    uniqueTasks.map((task, idx) => JSON.stringify({ task_index: idx, task })).join('\n') + '\n';
+
+  const episodesJsonl =
+    episodes
+      .map((ep, idx) =>
+        JSON.stringify({
+          episode_index: idx,
+          episode_id: ep.meta.episodeId,
+          tasks: [ep.meta.languageInstruction],
+          length: ep.meta.totalSteps,
+          duration_sec: ep.meta.durationSec,
+          scene_id: ep.meta.sceneId,
+          dof: ep.meta.dof,
+          task_success: ep.meta.taskSuccess,
+          final_reward: ep.meta.finalReward,
+          smoothness_score: ep.meta.smoothnessScore,
+        })
+      )
+      .join('\n') + '\n';
+
+  const files: Record<string, Uint8Array> = {
+    'meta/info.json': textEncoder.encode(JSON.stringify(infoJson, null, 2)),
+    'meta/tasks.jsonl': textEncoder.encode(tasksJsonl),
+    'meta/episodes.jsonl': textEncoder.encode(episodesJsonl),
+  };
+
+  for (const ep of episodes) {
+    const epId = ep.meta.episodeId;
+    files[`data/chunk-000/${epId}.jsonl`] = serializeEpisodeToJsonl(ep);
+    files[`data/chunk-000/${epId}.npz`] = serializeEpisodeToNpz(ep);
+    for (const [relPath, jpgBytes] of ep.images.entries()) {
+      files[relPath] = jpgBytes;
+    }
+  }
+
+  return zipSync(files, { level: 1 });
+}
+
 export interface SaveResult {
   filename: string;
   byteLength: number;
   savedToFolder: string | null;
+}
+
+export async function exportMultiEpisodeDataset(
+  episodes: RecordedEpisode[],
+  dirHandle: FileSystemDirectoryHandleLike | null
+): Promise<SaveResult> {
+  const bytes = serializeMultiEpisodeDatasetZip(episodes);
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+  const first = episodes[0];
+  const filename = `webhand_dataset_${first.meta.sceneId}_${first.meta.dof}dof_${episodes.length}eps_${stamp}.zip`;
+
+  if (dirHandle) {
+    try {
+      const fh = await dirHandle.getFileHandle(filename, { create: true });
+      const w = await fh.createWritable();
+      await w.write(bytes);
+      await w.close();
+      return { filename, byteLength: bytes.byteLength, savedToFolder: dirHandle.name };
+    } catch {
+      // Fallback
+    }
+  }
+
+  const safeCopy = new Uint8Array(bytes.byteLength);
+  safeCopy.set(bytes);
+  const blob = new Blob([safeCopy.buffer], { type: 'application/zip' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1500);
+  return { filename, byteLength: bytes.byteLength, savedToFolder: null };
 }
 
 export async function exportEpisode(
