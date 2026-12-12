@@ -180,6 +180,7 @@ body,
 .viewport {
   width: 100%;
   height: 100%;
+  touch-action: none;
 }
 
 .viewport canvas {
@@ -412,17 +413,17 @@ body,
   background: rgba(244, 63, 94, 0.26);
 }
 
-/* Live Wrist Eye-in-Hand Camera PiP */
-.wrist-pip-card {
+/* Zero-Copy GPU Wrist Eye-in-Hand Camera PiP Frame (transparent over WebGL scissor rect) */
+.wrist-pip-overlay {
   position: absolute;
-  bottom: 14px;
-  left: 14px;
+  bottom: 13px;
+  left: 13px;
   width: 226px;
-  background: rgba(7, 11, 20, 0.9);
+  pointer-events: none;
   border: 1px solid var(--border-bright);
-  border-radius: 10px;
+  border-radius: 9px;
   overflow: hidden;
-  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.42);
   z-index: 15;
 }
 
@@ -435,7 +436,7 @@ body,
   font-size: 9.5px;
   letter-spacing: 0.04em;
   color: var(--cyan);
-  background: rgba(15, 23, 42, 0.92);
+  background: rgba(11, 16, 27, 0.92);
   border-bottom: 1px solid var(--border);
 }
 
@@ -447,11 +448,66 @@ body,
   box-shadow: 0 0 6px var(--emerald);
 }
 
-.wrist-pip-card canvas {
-  display: block;
+.wrist-pip-window {
+  position: relative;
   width: 224px;
   height: 126px;
-  background: #060911;
+  background: transparent;
+}
+
+.pip-crosshair-h {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 20px;
+  height: 1px;
+  transform: translate(-50%, -50%);
+  background: rgba(56, 189, 248, 0.78);
+}
+
+.pip-crosshair-v {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 1px;
+  height: 20px;
+  transform: translate(-50%, -50%);
+  background: rgba(56, 189, 248, 0.78);
+}
+
+/* First-time onboarding pill */
+.onboarding-pill {
+  position: absolute;
+  top: 58px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  background: rgba(14, 21, 37, 0.92);
+  backdrop-filter: blur(10px);
+  border: 1px solid var(--cyan);
+  border-radius: 999px;
+  padding: 6px 12px;
+  font-size: 11.5px;
+  color: #f8fafc;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  z-index: 24;
+  max-width: calc(100% - 28px);
+}
+
+.depth-slider-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.depth-slider-wrap input[type='range'] {
+  width: 96px;
+  accent-color: var(--cyan);
 }
 
 /* Replay Scrubber Overlay */

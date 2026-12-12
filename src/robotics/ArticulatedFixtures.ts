@@ -118,7 +118,8 @@ export class KitchenArticulatedUnit {
     }
   }
 
-  public update(arms: RobotArm[], dt: number): void {
+  public update(arms: RobotArm[], dt: number): { buttonToggled: boolean } {
+    let buttonToggled = false;
     if (this.buttonCooldown > 0) this.buttonCooldown = Math.max(0, this.buttonCooldown - dt);
     this.group.updateMatrixWorld(true);
     this.handleMarker.getWorldPosition(this.tmpB);
@@ -132,6 +133,7 @@ export class KitchenArticulatedUnit {
       if (this.buttonCooldown <= 0 && tcp.distanceTo(btnWorld) < 0.062) {
         this.buttonPressed = !this.buttonPressed;
         this.buttonCooldown = 0.75;
+        buttonToggled = true;
       }
 
       // 2. Check drawer handle grasp & slide along +Z
@@ -150,6 +152,7 @@ export class KitchenArticulatedUnit {
     }
 
     this.syncVisuals();
+    return { buttonToggled };
   }
 
   public getState(): ArticulatedStateTelemetry {

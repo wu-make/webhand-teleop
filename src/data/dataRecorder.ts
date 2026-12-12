@@ -22,6 +22,7 @@ export interface RecorderStats {
   durationSec: number;
   episodeId: string;
   queueCount: number;
+  estimatedRamMB: number;
 }
 
 /**
@@ -33,6 +34,8 @@ export interface RecorderStats {
 export class VLADataRecorder {
   private recording = false;
   private targetHz = 30;
+  /** Max RGB capture rate in Hz (0 = match state targetHz) */
+  private rgbMaxHz = 15;
   private includeImages = true;
   private languageInstruction = '';
   private sceneId: SceneId = 'kitchen-vla';
@@ -45,6 +48,10 @@ export class VLADataRecorder {
   private startTimeMs = 0;
   private lastSampleTimeMs = 0;
   private nextSampleTimeMs = 0;
+  private nextImageTimeMs = 0;
+  private activeImageBytes = 0;
+  private lastExtRef: string | undefined;
+  private lastWristRef: string | undefined;
 
   private frames: TelemetryFrame[] = [];
   private images = new Map<string, Uint8Array>();
@@ -52,6 +59,14 @@ export class VLADataRecorder {
 
   public setTargetHz(hz: number): void {
     this.targetHz = clamp(Math.round(hz), 5, 100);
+  }
+
+  public setRgbMaxHz(hz: number): void {
+    this.rgbMaxHz = hz <= 0 ? 0 : clamp(Math.round(hz), 5, 60);
+  }
+
+  public getRgbMaxHz(): number {
+    return this.rgbMaxHz;
   }
 
   public getTargetHz(): number {
@@ -98,6 +113,7 @@ export class VLADataRecorder {
     this.recording = false;
     this.frames = [];
     this.images.clear();
+    this.activeImageBytes = 0;
     this.queue = [];
   }
 
@@ -115,9 +131,13 @@ export class VLADataRecorder {
     this.episodeId = `episode_${String(this.episodeCounter).padStart(6, '0')}`;
     this.frames = [];
     this.images.clear();
+    this.activeImageBytes = 0;
+    this.lastExtRef = undefined;
+    this.lastWristRef = undefined;
     this.startTimeMs = nowMs;
     this.lastSampleTimeMs = nowMs;
     this.nextSampleTimeMs = nowMs;
+    this.nextImageTimeMs = nowMs;
     this.recording = true;
   }
 
@@ -158,14 +178,29 @@ export class VLADataRecorder {
     let imageWristRef: string | undefined;
 
     if (this.includeImages && captureDualRgb) {
-      const { exterior, wrist } = captureDualRgb();
-      if (exterior && exterior.length > 0) {
-        imageExteriorRef = `images/${this.episodeId}/observation.images.exterior/frame_${padIdx}.jpg`;
-        this.images.set(imageExteriorRef, exterior);
-      }
-      if (wrist && wrist.length > 0) {
-        imageWristRef = `images/${this.episodeId}/observation.images.wrist/frame_${padIdx}.jpg`;
-        this.images.set(imageWristRef, wrist);
+      const shouldCaptureRgb = this.rgbMaxHz === 0 || nowMs >= this.nextImageTimeMs;
+      if (shouldCaptureRgb) {
+        if (this.rgbMaxHz > 0) {
+          const imgInterval = 1000 / this.rgbMaxHz;
+          this.nextImageTimeMs = Math.max(nowMs + imgInterval * 0.25, this.nextImageTimeMs + imgInterval);
+        }
+        const { exterior, wrist } = captureDualRgb();
+        if (exterior && exterior.length > 0) {
+          imageExteriorRef = `images/${this.episodeId}/observation.images.exterior/frame_${padIdx}.jpg`;
+          this.images.set(imageExteriorRef, exterior);
+          this.activeImageBytes += exterior.byteLength;
+          this.lastExtRef = imageExteriorRef;
+        }
+        if (wrist && wrist.length > 0) {
+          imageWristRef = `images/${this.episodeId}/observation.images.wrist/frame_${padIdx}.jpg`;
+          this.images.set(imageWristRef, wrist);
+          this.activeImageBytes += wrist.byteLength;
+          this.lastWristRef = imageWristRef;
+        }
+      } else {
+        // Zero-order hold reference to latest captured RGB frame when proprioception Hz > RGB Hz
+        imageExteriorRef = this.lastExtRef;
+        imageWristRef = this.lastWristRef;
       }
     }
 
@@ -190,6 +225,15 @@ export class VLADataRecorder {
     return true;
   }
 
+  public getEstimatedRamMB(): number {
+    let bytes = this.activeImageBytes + this.frames.length * 900;
+    for (const ep of this.queue) {
+      bytes += ep.frames.length * 900;
+      for (const buf of ep.images.values()) bytes += buf.byteLength;
+    }
+    return Number((bytes / (1024 * 1024)).toFixed(2));
+  }
+
   public getStats(nowMs: number): RecorderStats {
     const durationSec =
       this.frames.length > 1
@@ -211,6 +255,7 @@ export class VLADataRecorder {
       durationSec: Number(durationSec.toFixed(2)),
       episodeId: this.episodeId,
       queueCount: this.queue.length,
+      estimatedRamMB: this.getEstimatedRamMB(),
     };
   }
 

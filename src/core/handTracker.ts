@@ -18,12 +18,39 @@ const HAND_CONNECTIONS: [number, number][] = [
   [0, 17],
 ];
 
+export interface CameraDeviceInfo {
+  deviceId: string;
+  label: string;
+}
+
 export interface TrackerStatus {
   modelLoaded: boolean;
   cameraActive: boolean;
   loading: boolean;
   error: string | null;
   fps: number;
+  activeDeviceId: string;
+}
+
+/**
+ * Tilt-invariant palm scale estimator using the envelope of palm length (0->9),
+ * palm width (5->17), and triangle area (0,5,17).
+ * Prevents false depth Z retraction when the user pitches or rolls their hand.
+ */
+export function computeTiltInvariantPalmScale(lm: Landmark3D[]): number {
+  if (lm.length < 18) return 0.18;
+  const p0 = lm[0];
+  const p5 = lm[5];
+  const p9 = lm[9];
+  const p17 = lm[17];
+
+  const palmLen = Math.hypot(p0.x - p9.x, p0.y - p9.y);
+  const palmWidth = Math.hypot(p5.x - p17.x, p5.y - p17.y);
+  // 2D cross product magnitude of palm triangle (0, 5, 17)
+  const area2 = Math.abs((p5.x - p0.x) * (p17.y - p0.y) - (p5.y - p0.y) * (p17.x - p0.x));
+  const areaEquiv = Math.sqrt(area2);
+
+  return Math.max(palmLen, palmWidth * 1.18, areaEquiv * 1.12);
 }
 
 export class HandTracker {
@@ -37,22 +64,25 @@ export class HandTracker {
   public mirrored = true;
   public workspaceGain = 1.0;
 
+  /** Grace period (ms) to preserve smooth tracking across momentary motion-blur dropouts */
+  private readonly lossGraceMs = 250;
+  private lastSeenMs: Record<HandSide, number> = { left: -9999, right: -9999 };
+
   private status: TrackerStatus = {
     modelLoaded: false,
     cameraActive: false,
     loading: false,
     error: null,
     fps: 0,
+    activeDeviceId: '',
   };
 
-  // Calibration center in normalized camera coordinates
-  private centerOffset = { x: 0.5, y: 0.54, palmSize: 0.18 };
-  private lastRawPalm: { left: { x: number; y: number; s: number } | null; right: { x: number; y: number; s: number } | null } = {
-    left: null,
-    right: null,
-  };
+  private centerOffset = { x: 0.5, y: 0.54, palmSize: 0.2 };
+  private lastRawPalm: {
+    left: { x: number; y: number; s: number } | null;
+    right: { x: number; y: number; s: number } | null;
+  } = { left: null, right: null };
 
-  // Per-hand One-Euro adaptive filters
   private posFilters: Record<HandSide, OneEuroVec3Filter> = {
     left: new OneEuroVec3Filter(1.5, 0.14),
     right: new OneEuroVec3Filter(1.5, 0.14),
@@ -67,8 +97,8 @@ export class HandTracker {
   };
 
   private hands: Record<HandSide, HandPoseState> = {
-    left: this.createDefaultHand('left', { x: -0.26, y: 0.28, z: 0.14 }),
-    right: this.createDefaultHand('right', { x: 0.26, y: 0.28, z: 0.14 }),
+    left: this.createDefaultHand('left', { x: -0.26, y: 0.28, z: 0.18 }),
+    right: this.createDefaultHand('right', { x: 0.26, y: 0.28, z: 0.18 }),
   };
 
   private fpsCounter = 0;
@@ -97,7 +127,6 @@ export class HandTracker {
   }
 
   public setFilterStrength(smoothness01: number): void {
-    // smoothness01 in [0..1]: 0 = ultra-responsive, 1 = very smooth
     const minCutoff = 3.2 - smoothness01 * 2.4;
     const beta = 0.22 - smoothness01 * 0.15;
     this.posFilters.left.setParams(minCutoff, beta);
@@ -114,12 +143,27 @@ export class HandTracker {
     return this.hands;
   }
 
+  public async listVideoDevices(): Promise<CameraDeviceInfo[]> {
+    if (!navigator.mediaDevices?.enumerateDevices) return [];
+    try {
+      const devices = await navigator.mediaDevices.enumerateDevices();
+      return devices
+        .filter((d) => d.kind === 'videoinput')
+        .map((d, idx) => ({
+          deviceId: d.deviceId,
+          label: d.label || `Camera ${idx + 1}`,
+        }));
+    } catch {
+      return [];
+    }
+  }
+
   public recenter(): void {
     const sample = this.lastRawPalm.right ?? this.lastRawPalm.left;
     if (sample) {
-      this.centerOffset = { x: sample.x, y: sample.y, palmSize: clamp(sample.s, 0.1, 0.34) };
+      this.centerOffset = { x: sample.x, y: sample.y, palmSize: clamp(sample.s, 0.11, 0.36) };
     } else {
-      this.centerOffset = { x: 0.5, y: 0.54, palmSize: 0.18 };
+      this.centerOffset = { x: 0.5, y: 0.54, palmSize: 0.2 };
     }
     this.posFilters.left.reset();
     this.posFilters.right.reset();
@@ -161,15 +205,12 @@ export class HandTracker {
       for (const delegate of ['GPU', 'CPU'] as const) {
         try {
           this.landmarker = await HandLandmarker.createFromOptions(vision, {
-            baseOptions: {
-              modelAssetPath,
-              delegate,
-            },
+            baseOptions: { modelAssetPath, delegate },
             runningMode: 'VIDEO',
             numHands: 2,
-            minHandDetectionConfidence: 0.55,
-            minHandPresenceConfidence: 0.55,
-            minTrackingConfidence: 0.5,
+            minHandDetectionConfidence: 0.52,
+            minHandPresenceConfidence: 0.5,
+            minTrackingConfidence: 0.48,
           });
           this.status.modelLoaded = true;
           this.status.loading = false;
@@ -185,24 +226,37 @@ export class HandTracker {
     return false;
   }
 
-  public async startCamera(): Promise<boolean> {
+  public async startCamera(deviceId?: string): Promise<boolean> {
     this.status.error = null;
     if (!navigator.mediaDevices?.getUserMedia) {
       this.status.error = 'Camera API requires HTTPS or localhost.';
       return false;
     }
 
+    if (this.stream) {
+      this.stopCamera();
+    }
+
     this.status.loading = true;
     try {
+      const videoConstraints: MediaTrackConstraints = {
+        width: { ideal: 640 },
+        height: { ideal: 480 },
+        frameRate: { ideal: 30, max: 60 },
+      };
+      if (deviceId) {
+        videoConstraints.deviceId = { exact: deviceId };
+      } else {
+        videoConstraints.facingMode = 'user';
+      }
+
       this.stream = await navigator.mediaDevices.getUserMedia({
-        video: {
-          width: { ideal: 640 },
-          height: { ideal: 480 },
-          frameRate: { ideal: 30, max: 60 },
-          facingMode: 'user',
-        },
+        video: videoConstraints,
         audio: false,
       });
+
+      const activeTrack = this.stream.getVideoTracks()[0];
+      this.status.activeDeviceId = activeTrack?.getSettings()?.deviceId ?? deviceId ?? '';
 
       this.videoEl.srcObject = this.stream;
       await this.videoEl.play();
@@ -226,9 +280,7 @@ export class HandTracker {
 
   public stopCamera(): void {
     if (this.stream) {
-      for (const track of this.stream.getTracks()) {
-        track.stop();
-      }
+      for (const track of this.stream.getTracks()) track.stop();
       this.stream = null;
     }
     this.videoEl.srcObject = null;
@@ -236,14 +288,13 @@ export class HandTracker {
     this.status.fps = 0;
     this.hands.left.detected = false;
     this.hands.right.detected = false;
+    this.lastSeenMs.left = -9999;
+    this.lastSeenMs.right = -9999;
     if (this.overlayCtx) {
       this.overlayCtx.clearRect(0, 0, this.overlayCanvas.width, this.overlayCanvas.height);
     }
   }
 
-  /**
-   * Run hand detection on the latest video frame and update filtered Left/Right HandPoseState.
-   */
   public update(nowMs: number): void {
     if (!this.status.cameraActive || !this.landmarker || this.videoEl.readyState < 2) {
       return;
@@ -276,33 +327,30 @@ export class HandTracker {
       const rawName = (cat?.categoryName ?? 'Right').toLowerCase();
       const score = cat?.score ?? 0.9;
 
-      // MediaPipe reports handedness assuming a non-mirrored selfie image:
-      // when mirrored on screen, MediaPipe's "Left" corresponds to user's physical Right hand.
       let side: HandSide = rawName === 'left' ? 'right' : 'left';
       if (!this.mirrored) {
         side = rawName === 'left' ? 'left' : 'right';
       }
-      // If two hands are present and collide on label, assign by screen X position
       if (seen[side]) {
         side = side === 'left' ? 'right' : 'left';
       }
       seen[side] = true;
+      this.lastSeenMs[side] = nowMs;
 
-      // Palm center (average of wrist 0, index MCP 5, middle MCP 9, pinky MCP 17)
       const px = (lm[0].x + lm[5].x + lm[9].x + lm[17].x) / 4;
       const py = (lm[0].y + lm[5].y + lm[9].y + lm[17].y) / 4;
-      const palmSize = Math.hypot(lm[0].x - lm[9].x, lm[0].y - lm[9].y);
+      const palmSize = computeTiltInvariantPalmScale(lm);
       this.lastRawPalm[side] = { x: px, y: py, s: palmSize };
 
       const gain = this.workspaceGain;
       const normX = (this.mirrored ? this.centerOffset.x - px : px - this.centerOffset.x) * 2.0;
       const normY = (this.centerOffset.y - py) * 2.0;
-      const normZ = (palmSize - this.centerOffset.palmSize) * 2.8;
+      const normZ = (palmSize - this.centerOffset.palmSize) * 2.9;
 
       const rawTarget: Vec3 = {
-        x: clamp(normX * 0.46 * gain, -0.58, 0.58),
-        y: clamp(0.28 + normY * 0.36 * gain, 0.035, 0.68),
-        z: clamp(0.16 + normZ * 0.34 * gain, -0.14, 0.46),
+        x: clamp(normX * 0.48 * gain, -0.62, 0.62),
+        y: clamp(0.28 + normY * 0.36 * gain, 0.035, 0.7),
+        z: clamp(0.2 + normZ * 0.36 * gain, -0.1, 0.54),
       };
 
       const filteredPos = this.posFilters[side].filter(rawTarget, nowSec);
@@ -330,8 +378,18 @@ export class HandTracker {
       };
     }
 
-    if (!seen.left) this.hands.left.detected = false;
-    if (!seen.right) this.hands.right.detected = false;
+    // 250 ms Grace Hold prevents abrupt tracking stalls across brief blur frames
+    for (const side of ['left', 'right'] as const) {
+      if (!seen[side]) {
+        const elapsed = nowMs - this.lastSeenMs[side];
+        if (elapsed > this.lossGraceMs) {
+          this.hands[side].detected = false;
+          this.hands[side].landmarks = [];
+        } else {
+          this.hands[side].confidence = Math.max(0.1, 1 - elapsed / this.lossGraceMs);
+        }
+      }
+    }
 
     this.drawOverlay();
   }
@@ -352,7 +410,6 @@ export class HandTracker {
       const toX = (nx: number) => (this.mirrored ? (1 - nx) * w : nx * w);
       const toY = (ny: number) => ny * h;
 
-      // Connections
       ctx.strokeStyle = color;
       ctx.lineWidth = 2.4;
       ctx.beginPath();
@@ -362,7 +419,6 @@ export class HandTracker {
       }
       ctx.stroke();
 
-      // Keypoints
       for (let i = 0; i < lm.length; i++) {
         const x = toX(lm[i].x);
         const y = toY(lm[i].y);
@@ -373,7 +429,6 @@ export class HandTracker {
         ctx.fill();
       }
 
-      // Label badge near wrist
       const wx = clamp(toX(lm[0].x) - 36, 8, w - 110);
       const wy = clamp(toY(lm[0].y) + 18, 22, h - 10);
       const tag = `${side.toUpperCase()} · ${hand.digit !== null ? `#${hand.digit}` : hand.gestureName}`;

@@ -78,18 +78,29 @@
               <button class="chip" data-cam="side" id="btn-cam-side">侧面</button>
             </div>
             <button class="chip chip-action active-chip" id="btn-toggle-pip">腕部视角</button>
+            <button class="chip chip-action" id="btn-perf-mode" title="Disable shadows for max FPS">极速画质</button>
+            <button class="chip chip-action active-chip" id="btn-sfx-toggle">音效</button>
             <button class="chip chip-action" id="btn-randomize">域随机化</button>
             <button class="chip chip-action" id="btn-record-video">录屏</button>
             <button class="chip chip-action" id="btn-reset-scene">重置</button>
           </div>
 
-          <!-- Bottom-left Live Wrist Eye-in-Hand Camera PiP -->
-          <div class="wrist-pip-card" id="wrist-pip-card">
+          <!-- First-time quick-start onboarding pill -->
+          <div class="onboarding-pill hidden" id="onboarding-pill">
+            <span id="onboarding-text">快速上手：1. 点右上角「开启摄像头」→ 2. 按 R 居中 → 3. 工件亮绿环时捏合抓取！</span>
+            <button id="btn-dismiss-onboarding" class="mini-btn">✕</button>
+          </div>
+
+          <!-- Bottom-left Zero-Copy GPU Wrist Eye-in-Hand Camera PiP Frame -->
+          <div class="wrist-pip-overlay" id="wrist-pip-card">
             <div class="wrist-pip-head">
               <span>WRIST CAM · EYE-IN-HAND</span>
               <span class="pip-dot"></span>
             </div>
-            <canvas id="wrist-pip-canvas" width="224" height="126"></canvas>
+            <div class="wrist-pip-window">
+              <span class="pip-crosshair-h"></span>
+              <span class="pip-crosshair-v"></span>
+            </div>
           </div>
 
           <!-- Replay Scrubber Overlay (shown during 3D trajectory replay) -->
@@ -160,6 +171,8 @@
               <button id="btn-recenter" class="btn btn-secondary btn-sm">居中 (R)</button>
               <button id="btn-clutch" class="btn btn-secondary btn-sm">离合</button>
             </div>
+
+            <select id="sel-camera" class="select-input hidden" title="Select Webcam Device"></select>
 
             <div class="control-grid">
               <label class="toggle-row">
@@ -237,10 +250,18 @@
               </div>
             </div>
 
-            <label class="toggle-row">
-              <input type="checkbox" id="chk-rgb" checked />
-              <span id="lbl-include-rgb">双视角 RGB (固定外相机 + 腕部相机)</span>
-            </label>
+            <div class="config-inline">
+              <label class="toggle-row">
+                <input type="checkbox" id="chk-rgb" checked />
+                <span id="lbl-include-rgb">双视角 RGB</span>
+              </label>
+              <select id="sel-rgb-hz" class="select-input" style="width: 98px;">
+                <option value="0">Sync Hz</option>
+                <option value="30">30 FPS</option>
+                <option value="15" selected>15 FPS</option>
+                <option value="10">10 FPS</option>
+              </select>
+            </div>
 
             <label class="toggle-row">
               <input type="checkbox" id="chk-auto-rand" />
@@ -257,12 +278,12 @@
                 <span class="stat-v" id="stat-hz">0.0</span>
               </div>
               <div class="stat-box">
-                <span class="stat-k">RGBs</span>
-                <span class="stat-v" id="stat-rgb">0</span>
-              </div>
-              <div class="stat-box">
                 <span class="stat-k">Queue</span>
                 <span class="stat-v" id="stat-queue">0</span>
+              </div>
+              <div class="stat-box">
+                <span class="stat-k">RAM</span>
+                <span class="stat-v" id="stat-ram">0.0M</span>
               </div>
             </div>
 

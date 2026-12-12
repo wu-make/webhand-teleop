@@ -47,6 +47,36 @@ export interface TargetZone {
   ringMat: THREE.MeshStandardMaterial;
 }
 
+export interface WorkspaceUpdateEvents {
+  grasped: boolean;
+  released: boolean;
+  newlyPlacedInZone: boolean;
+  lockTargetPos: THREE.Vector3 | null;
+  lockedArmIds: Set<string>;
+}
+
+/** Recursively disposes GPU geometries, materials, and textures under an Object3D. */
+export function disposeObject3D(root: THREE.Object3D): void {
+  root.traverse((obj) => {
+    const mesh = obj as THREE.Mesh;
+    if (mesh.geometry && typeof mesh.geometry.dispose === 'function') {
+      mesh.geometry.dispose();
+    }
+    const mat = mesh.material;
+    if (Array.isArray(mat)) {
+      for (const m of mat) disposeMaterial(m);
+    } else if (mat) {
+      disposeMaterial(mat);
+    }
+  });
+}
+
+function disposeMaterial(mat: THREE.Material): void {
+  const std = mat as THREE.MeshStandardMaterial;
+  if (std.map && typeof std.map.dispose === 'function') std.map.dispose();
+  if (typeof mat.dispose === 'function') mat.dispose();
+}
+
 /**
  * Tabletop object physics + realistic procedural 3D props for Kitchen, Office, Factory,
  * Dexterous Hand, and Bimanual VLA training environments.
@@ -64,6 +94,7 @@ export class WorkspaceObjectManager {
   private readonly tmpDir = new THREE.Vector3();
 
   public clear(): void {
+    disposeObject3D(this.group);
     this.group.clear();
     this.objects = [];
     this.zones = [];
@@ -562,10 +593,17 @@ export class WorkspaceObjectManager {
     }
   }
 
-  public update(arms: RobotArm[], dt: number): void {
+  public update(arms: RobotArm[], dt: number): WorkspaceUpdateEvents {
     const safeDt = Math.max(1e-4, Math.min(0.05, dt));
     const graspCloseThresh = 0.52;
     const graspReleaseThresh = 0.36;
+
+    let graspedEvent = false;
+    let releasedEvent = false;
+    let newlyPlacedInZone = false;
+    let lockTargetPos: THREE.Vector3 | null = null;
+    let bestLockDist = Infinity;
+    const lockedArmIds = new Set<string>();
 
     for (const arm of arms) {
       const tcp = arm.getTcpWorldPosition(this.tmpA);
@@ -580,6 +618,7 @@ export class WorkspaceObjectManager {
       }
 
       if (heldObj) {
+        lockedArmIds.add(arm.id);
         if (closure < graspReleaseThresh) {
           if (heldObj.graspedBy === arm) {
             heldObj.graspedBy = heldObj.graspedBySecond;
@@ -588,10 +627,12 @@ export class WorkspaceObjectManager {
             heldObj.graspedBySecond = null;
           }
           arm.setGraspState(false, null);
+          releasedEvent = true;
         } else {
           arm.setGraspState(true, heldObj.id);
         }
-      } else if (closure >= graspCloseThresh) {
+      } else {
+        // Find nearest lockable object within capture radius (used both for visual lock-on and grasp)
         let bestObj: GraspableObject | null = null;
         let bestDist = Infinity;
 
@@ -616,21 +657,29 @@ export class WorkspaceObjectManager {
         }
 
         if (bestObj) {
-          if (!bestObj.graspedBy) {
-            bestObj.graspedBy = arm;
-            bestObj.localOffset.copy(bestObj.mesh.position).sub(tcp);
-            if (bestObj.localOffset.length() > 0.045) {
-              bestObj.localOffset.setLength(0.025);
-            }
-          } else if (bestObj.shape === 'bar' && !bestObj.graspedBySecond && bestObj.graspedBy !== arm) {
-            bestObj.graspedBySecond = arm;
+          lockedArmIds.add(arm.id);
+          if (bestDist < bestLockDist) {
+            bestLockDist = bestDist;
+            lockTargetPos = bestObj.mesh.position.clone();
           }
-          arm.setGraspState(true, bestObj.id);
+          if (closure >= graspCloseThresh) {
+            if (!bestObj.graspedBy) {
+              bestObj.graspedBy = arm;
+              bestObj.localOffset.copy(bestObj.mesh.position).sub(tcp);
+              if (bestObj.localOffset.length() > 0.045) {
+                bestObj.localOffset.setLength(0.025);
+              }
+            } else if (bestObj.shape === 'bar' && !bestObj.graspedBySecond && bestObj.graspedBy !== arm) {
+              bestObj.graspedBySecond = arm;
+            }
+            arm.setGraspState(true, bestObj.id);
+            graspedEvent = true;
+          } else {
+            arm.setGraspState(false, null);
+          }
         } else {
           arm.setGraspState(false, null);
         }
-      } else {
-        arm.setGraspState(false, null);
       }
     }
 
@@ -687,13 +736,25 @@ export class WorkspaceObjectManager {
     }
 
     for (const obj of this.objects) {
+      const wasIn = obj.inTargetZone;
       obj.inTargetZone = this.zones.some(
         (z) =>
           Math.abs(obj.mesh.position.x - z.center.x) <= z.halfSize.x &&
           Math.abs(obj.mesh.position.z - z.center.z) <= z.halfSize.y &&
           obj.mesh.position.y <= this.tableY + obj.halfHeight + 0.08
       );
+      if (!wasIn && obj.inTargetZone && !obj.graspedBy) {
+        newlyPlacedInZone = true;
+      }
     }
+
+    return {
+      grasped: graspedEvent,
+      released: releasedEvent,
+      newlyPlacedInZone,
+      lockTargetPos,
+      lockedArmIds,
+    };
   }
 
   public getTaskRewardAndSuccess(): { reward: number; taskSuccess: boolean } {
