@@ -312,42 +312,100 @@ export const DIGIT_FINGER_PRESETS: Record<number, FingerAngles> = {
   },
 };
 
+function sampleArc(
+  cx: number,
+  cy: number,
+  rx: number,
+  ry: number,
+  startDeg: number,
+  endDeg: number,
+  steps = 20
+): [number, number][] {
+  const pts: [number, number][] = [];
+  for (let i = 0; i <= steps; i++) {
+    const a = ((startDeg + ((endDeg - startDeg) * i) / steps) * Math.PI) / 180;
+    pts.push([cx + rx * Math.cos(a), cy + ry * Math.sin(a)]);
+  }
+  return pts;
+}
+
+function sampleLine(
+  p0: [number, number],
+  p1: [number, number],
+  steps = 10
+): [number, number][] {
+  const pts: [number, number][] = [];
+  for (let i = 0; i <= steps; i++) {
+    const u = i / steps;
+    pts.push([p0[0] + (p1[0] - p0[0]) * u, p0[1] + (p1[1] - p0[1]) * u]);
+  }
+  return pts;
+}
+
 /**
- * Normalized 2D stroke paths for digits 0–9 (in [-1, 1] x [-1, 1], +Y up)
- * so the pen-arm can trace smooth glowing 3D digits in space.
+ * Multi-stroke dense 2D paths for numerals 0–9 (in [-1, 1] x [-1, 1], +X right, +Y up).
+ * Each digit is an array of strokes; pen lifts between strokes so no stray lines appear.
  */
-export const DIGIT_STROKES: Record<number, [number, number][]> = {
-  0: [
-    [0, 0.95], [-0.55, 0.7], [-0.65, 0], [-0.55, -0.7], [0, -0.95],
-    [0.55, -0.7], [0.65, 0], [0.55, 0.7], [0, 0.95],
+export const DIGIT_MULTI_STROKES: Record<number, [number, number][][]> = {
+  // 0: Smooth upright oval loop
+  0: [sampleArc(0, 0, 0.56, 0.88, 90, 450, 36)],
+  // 1: Top serif + straight vertical stem + crisp base bar
+  1: [
+    [...sampleLine([-0.28, 0.58], [0.06, 0.88], 8), ...sampleLine([0.06, 0.88], [0.06, -0.88], 18)],
+    sampleLine([-0.38, -0.88], [0.46, -0.88], 10),
   ],
-  1: [[-0.25, 0.65], [0.05, 0.95], [0.05, -0.95]],
+  // 2: Upper arch -> diagonal -> flat bottom bar
   2: [
-    [-0.58, 0.62], [-0.25, 0.95], [0.35, 0.92], [0.62, 0.55],
-    [0.45, 0.1], [-0.62, -0.95], [0.66, -0.95],
+    [
+      ...sampleArc(0, 0.44, 0.52, 0.44, 155, -20, 22),
+      ...sampleLine([0.49, 0.29], [-0.56, -0.88], 18),
+      ...sampleLine([-0.56, -0.88], [0.58, -0.88], 14),
+    ],
   ],
+  // 3: Upper rounded arch -> waist -> lower rounded arch
   3: [
-    [-0.55, 0.72], [0.05, 0.95], [0.58, 0.65], [0.42, 0.18], [-0.08, 0.05],
-    [0.48, -0.15], [0.62, -0.62], [0.05, -0.95], [-0.58, -0.72],
+    [
+      ...sampleArc(-0.04, 0.46, 0.5, 0.42, 145, -90, 20),
+      ...sampleArc(-0.04, -0.44, 0.54, 0.44, 90, -150, 22),
+    ],
   ],
+  // 4: Two clean disconnected strokes (angle + vertical stem)
   4: [
-    [0.25, -0.95], [0.25, 0.95], [-0.65, -0.18], [0.68, -0.18],
+    [...sampleLine([0.24, 0.88], [-0.62, -0.22], 16), ...sampleLine([-0.62, -0.22], [0.64, -0.22], 14)],
+    sampleLine([0.26, 0.88], [0.26, -0.88], 18),
   ],
+  // 5: Two clean disconnected strokes (top bar + vertical down + lower belly)
   5: [
-    [0.58, 0.95], [-0.52, 0.95], [-0.58, 0.18], [0.15, 0.22],
-    [0.62, -0.12], [0.55, -0.68], [0.05, -0.95], [-0.58, -0.72],
+    sampleLine([0.52, 0.88], [-0.46, 0.88], 12),
+    [
+      ...sampleLine([-0.46, 0.88], [-0.46, 0.14], 10),
+      ...sampleArc(0.0, -0.34, 0.54, 0.54, 118, -145, 24),
+    ],
   ],
+  // 6: Smooth upper left sweep into closed lower bowl
   6: [
-    [0.45, 0.88], [-0.15, 0.92], [-0.62, 0.32], [-0.6, -0.58],
-    [0, -0.95], [0.58, -0.62], [0.55, -0.05], [0, 0.15], [-0.56, -0.12],
+    [
+      ...sampleArc(0.1, 0.1, 0.64, 0.78, 72, 195, 18),
+      ...sampleArc(0.02, -0.36, 0.52, 0.52, 180, 540, 28),
+    ],
   ],
-  7: [[-0.62, 0.92], [0.62, 0.92], [0.18, 0.05], [-0.25, -0.95]],
+  // 7: Crisp horizontal top bar + angled down-stroke
+  7: [
+    [...sampleLine([-0.56, 0.88], [0.56, 0.88], 12), ...sampleLine([0.56, 0.88], [-0.22, -0.88], 20)],
+  ],
+  // 8: Smooth upper loop + lower loop
   8: [
-    [0, 0.05], [-0.5, 0.35], [-0.45, 0.8], [0, 0.95], [0.45, 0.8], [0.5, 0.35],
-    [0, 0.05], [0.58, -0.35], [0.52, -0.8], [0, -0.95], [-0.52, -0.8], [-0.58, -0.35], [0, 0.05],
+    sampleArc(0, 0.46, 0.44, 0.42, -90, 270, 26),
+    sampleArc(0, -0.42, 0.52, 0.46, 90, -270, 28),
   ],
+  // 9: Closed upper bowl + descending right stem
   9: [
-    [0.54, 0.25], [0, 0.02], [-0.55, 0.32], [-0.52, 0.78], [0, 0.95],
-    [0.55, 0.72], [0.58, 0.1], [0.32, -0.65], [-0.25, -0.95],
+    sampleArc(-0.02, 0.38, 0.48, 0.48, 0, 360, 26),
+    [...sampleLine([0.46, 0.38], [0.36, -0.35], 12), ...sampleArc(-0.1, -0.35, 0.46, 0.52, 0, -135, 14)],
   ],
 };
+
+/** Backwards-compatible flattened stroke list */
+export const DIGIT_STROKES: Record<number, [number, number][]> = Object.fromEntries(
+  Object.entries(DIGIT_MULTI_STROKES).map(([k, strokes]) => [Number(k), strokes.flat()])
+) as Record<number, [number, number][]>;

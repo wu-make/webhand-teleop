@@ -3,10 +3,10 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>WebHand-Teleop · 3D Hand-Gesture Robot Teleoperation & VLA Studio</title>
+    <title>WebHand-Teleop · Multi-DOF 3D Robot Teleoperation & Embodied VLA Studio</title>
     <meta
       name="description"
-      content="Real-time browser-based hand-gesture teleoperation for 6-DOF 3D robotic arms, 16-DOF five-finger dexterous hands, and bimanual tasks with configurable-Hz VLA dataset recording."
+      content="Real-time browser-based hand-gesture teleoperation for 5/6/7-DOF 3D robotic arms, 16-DOF five-finger dexterous hands, and real-world Kitchen/Office/Factory VLA dataset collection."
     />
     <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230b101b'/%3E%3Ccircle cx='32' cy='32' r='20' fill='none' stroke='%2338bdf8' stroke-width='4'/%3E%3Ccircle cx='32' cy='32' r='7' fill='%2310b981'/%3E%3C/svg%3E" />
   </head>
@@ -21,7 +21,7 @@
           </div>
           <div>
             <h1 id="ui-title">WebHand-Teleop</h1>
-            <p id="ui-subtitle">3D 机械臂隔空手势遥操作与 VLA 数据采集平台</p>
+            <p id="ui-subtitle">多自由度 3D 机械臂隔空遥操作与真实场景 VLA 数据采集平台</p>
           </div>
         </div>
 
@@ -47,8 +47,9 @@
           <div class="hud-top-left">
             <div class="hud-card hud-scene-info">
               <div class="hud-scene-header">
-                <span class="badge badge-cyan" id="hud-embodiment">ur6_parallel_gripper</span>
+                <span class="badge badge-cyan" id="hud-embodiment">6dof_kitchen_gripper</span>
                 <span class="badge badge-muted" id="hud-fps">60 FPS</span>
+                <span class="badge badge-emerald hidden" id="hud-reward-badge">R: 0.00</span>
                 <span class="badge badge-rec hidden" id="hud-rec-badge">● REC 0f</span>
               </div>
               <p id="hud-scene-tip" class="hud-tip"></p>
@@ -77,7 +78,7 @@
             <button class="chip chip-action" id="btn-reset-scene">重置场景</button>
           </div>
 
-          <!-- Bottom floating contextual bar (Digit 0-9 pad / Dance beat / Mouse controls) -->
+          <!-- Bottom floating contextual bar -->
           <div class="hud-bottom-bar" id="hud-context-bar"></div>
 
           <!-- Toast notification -->
@@ -86,10 +87,10 @@
 
         <!-- Right Inspector Sidebar -->
         <aside class="sidebar" id="sidebar">
-          <!-- 1. Control Source & Camera Preview -->
+          <!-- 1. Control Source, Arm DOF & Grasp Pitch -->
           <div class="panel">
             <div class="panel-title">
-              <span id="lbl-control-mode">控制模式</span>
+              <span id="lbl-control-mode">控制模式与机械臂配置</span>
               <span class="mono-dim" id="tracker-fps-label">CV: -- Hz</span>
             </div>
 
@@ -98,6 +99,33 @@
               <button class="seg-btn" data-mode="mouse" id="btn-mode-mouse">鼠标遥操作</button>
               <button class="seg-btn active" data-mode="demo" id="btn-mode-demo">自动演示</button>
             </div>
+
+            <!-- 5 / 6 / 7 DOF Selector -->
+            <div class="config-inline">
+              <span class="field-label" id="lbl-arm-dof">机械臂自由度</span>
+              <div class="segmented compact" id="dof-selector">
+                <button class="seg-btn" data-dof="5">5-DOF</button>
+                <button class="seg-btn active" data-dof="6">6-DOF</button>
+                <button class="seg-btn" data-dof="7">7-DOF</button>
+              </div>
+            </div>
+
+            <!-- Adaptive vs Manual Grasp Tilt -->
+            <div class="config-inline">
+              <span class="field-label" id="lbl-grasp-angle">抓取倾角策略</span>
+              <div class="segmented compact two-col" id="pitch-mode-selector">
+                <button class="seg-btn active" data-pitch-mode="auto" id="btn-pitch-auto">自适应前倾</button>
+                <button class="seg-btn" data-pitch-mode="manual" id="btn-pitch-manual">手动倾角</button>
+              </div>
+            </div>
+
+            <label class="slider-row hidden" id="row-manual-pitch">
+              <div class="slider-head">
+                <span id="lbl-pitch-slider">末端俯仰角 (90°平抓~180°顶抓)</span>
+                <span class="mono-val" id="val-pitch-deg">135°</span>
+              </div>
+              <input type="range" id="rng-pitch-deg" min="90" max="180" step="5" value="135" />
+            </label>
 
             <div class="cam-preview-box">
               <video id="webcam-video" playsinline muted></video>
@@ -149,7 +177,7 @@
                 type="text"
                 id="inp-instruction"
                 class="text-input"
-                value="pick up the colored cubes and place them inside the green target tray"
+                value="pick up the carrot from the cutting board and place it into the white ceramic bowl"
               />
             </label>
 
@@ -179,7 +207,7 @@
               <label class="field flex-1">
                 <span class="field-label" id="lbl-format">导出格式</span>
                 <select id="sel-format" class="select-input">
-                  <option value="lerobot-zip" selected>LeRobot Bundle (.zip)</option>
+                  <option value="lerobot-zip" selected>LeRobot v2.1 (.zip)</option>
                   <option value="npz">NumPy VLA (.npz)</option>
                   <option value="jsonl">RLDS Steps (.jsonl)</option>
                   <option value="csv">Tabular (.csv)</option>
@@ -197,7 +225,7 @@
 
             <label class="toggle-row">
               <input type="checkbox" id="chk-rgb" checked />
-              <span id="lbl-include-rgb">同步录制 3D 相机 RGB 图像帧 (320×180)</span>
+              <span id="lbl-include-rgb">双视角 RGB 录制 (固定外相机 + 腕部手眼相机)</span>
             </label>
 
             <div class="rec-stats" id="rec-stats">
@@ -214,7 +242,7 @@
                 <span class="stat-v" id="stat-dur">0.0s</span>
               </div>
               <div class="stat-box">
-                <span class="stat-k">RGB</span>
+                <span class="stat-k">RGBs</span>
                 <span class="stat-v" id="stat-rgb">0</span>
               </div>
             </div>
