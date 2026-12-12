@@ -7,6 +7,7 @@ import {
   DEFAULT_ARM_CONFIG,
 } from '../src/core/kinematics.ts';
 import { OneEuroFilter } from '../src/core/filters.ts';
+import { computeTiltInvariantPalmScale } from '../src/core/handTracker.ts';
 import { DIGIT_FINGER_PRESETS, DIGIT_MULTI_STROKES } from '../src/core/gestureRecognition.ts';
 import { VLADataRecorder } from '../src/data/dataRecorder.ts';
 import {
@@ -61,14 +62,28 @@ for (const dof of [5, 6, 7] as const) {
   );
 }
 
-console.log('2. Verifying One-Euro filter stability...');
+console.log('2. Verifying One-Euro filter stability & tilt-invariant palm depth scale...');
 const f = new OneEuroFilter(1.5, 0.14);
 let out = 0;
 for (let i = 0; i < 60; i++) {
   out = f.filter(1.0 + Math.sin(i * 1.9) * 0.03, i / 60);
 }
 assert(Math.abs(out - 1.0) < 0.04, `One-Euro drift: ${out}`);
-console.log(`   PASS: steady-state = ${out.toFixed(4)}`);
+
+// Upright palm vs 55-deg forward-pitched palm (palmLen foreshortens by cos(55°)=0.57, palmWidth stays constant!)
+const makePalm = (pitchScaleY: number) => {
+  const lm = Array.from({ length: 21 }, () => ({ x: 0.5, y: 0.5, z: 0 }));
+  lm[0] = { x: 0.5, y: 0.65, z: 0 };
+  lm[5] = { x: 0.415, y: 0.65 - 0.16 * pitchScaleY, z: 0 };
+  lm[9] = { x: 0.5, y: 0.65 - 0.2 * pitchScaleY, z: 0 };
+  lm[17] = { x: 0.585, y: 0.65 - 0.15 * pitchScaleY, z: 0 };
+  return lm;
+};
+const uprightScale = computeTiltInvariantPalmScale(makePalm(1.0));
+const pitchedScale = computeTiltInvariantPalmScale(makePalm(0.57));
+const driftRatio = Math.abs(uprightScale - pitchedScale) / uprightScale;
+assert(driftRatio < 0.02, `Tilt-invariant depth drifted by ${(driftRatio * 100).toFixed(1)}%`);
+console.log(`   PASS: One-Euro=${out.toFixed(4)}, tilt-depth drift=${(driftRatio * 100).toFixed(2)}% (upright=${uprightScale.toFixed(3)}, pitched=${pitchedScale.toFixed(3)})`);
 
 console.log('3. Verifying multi-stroke 0-9 numerals and finger presets...');
 for (let d = 0; d <= 9; d++) {
@@ -82,9 +97,10 @@ assert(DIGIT_MULTI_STROKES[4].length === 2, 'Digit 4 must have 2 disconnected st
 assert(DIGIT_MULTI_STROKES[5].length === 2, 'Digit 5 must have 2 disconnected strokes');
 console.log('   PASS: All 10 numerals (0-9) verified with dense multi-stroke paths');
 
-console.log('4. Verifying 7-DOF Kitchen VLA Dual-Camera Recorder (50 Hz) + Python native loader...');
+console.log('4. Verifying 7-DOF Kitchen VLA Dual-Camera Recorder (50 Hz state + 15 Hz RGB decoupling) + Python native loader...');
 const rec = new VLADataRecorder();
 rec.setTargetHz(50);
+rec.setRgbMaxHz(0); // Sync test first for full 51 RGB frames, then test 15 Hz decoupling on ep2!
 rec.setIncludeImages(true);
 rec.start('kitchen-vla', 7, 'webcam', 'pick up the carrot and place it into the ceramic bowl', 0);
 
@@ -126,7 +142,8 @@ const ep = rec.stop();
 assert(ep !== null && ep.frames.length >= 49 && ep.frames.length <= 52, `Unexpected frame count: ${ep?.frames.length}`);
 assert(ep!.meta.taskSuccess === true && ep!.meta.includeWristImage === true, 'Expected taskSuccess + dual wrist image');
 
-// Record a second episode to verify Multi-Episode Dataset packaging!
+// Record a second episode at 50 Hz proprioception with 15 Hz decoupled RGB subsampling!
+rec.setRgbMaxHz(15);
 rec.start('kitchen-vla', 7, 'webcam', 'open the kitchen drawer and toggle the power button', 0);
 for (let ms = 0; ms <= 400; ms += 20) {
   rec.maybeSample(
@@ -144,6 +161,9 @@ for (let ms = 0; ms <= 400; ms += 20) {
 }
 const ep2 = rec.stop();
 assert(ep2 !== null && rec.getQueue().length === 2, 'Expected 2 episodes in queue');
+assert(ep2!.frames.length === 21 && ep2!.images.size < 21 * 2, `Expected RGB subsampling (<42 images), got ${ep2!.images.size}`);
+assert(rec.getEstimatedRamMB() > 0, 'Expected positive RAM footprint estimate');
+console.log(`   PASS: Decoupled RGB subsampling verified (ep2: ${ep2!.frames.length} state frames, ${ep2!.images.size} RGB files, RAM=${rec.getEstimatedRamMB()} MB)`);
 
 const npzBytes = serializeEpisodeToNpz(ep!);
 const zipBytes = serializeEpisodeToLeRobotZip(ep!);
@@ -179,4 +199,4 @@ for (const rel of [
 ]) {
   assert(existsSync(rel) && statSync(rel).size > 1000, `Missing/empty dist asset: ${rel}`);
 }
-console.log('\nALL V2 CHECKS PASSED SUCCESSFULLY.');
+console.log('\nALL V4 CHECKS PASSED SUCCESSFULLY.');

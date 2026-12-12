@@ -16,8 +16,9 @@ import type {
 } from '../types';
 import { computeAdaptiveToolPitch } from '../core/kinematics';
 import { RobotArm } from '../robotics/RobotArm';
-import { WorkspaceObjectManager } from '../robotics/WorkspaceObjects';
+import { WorkspaceObjectManager, disposeObject3D } from '../robotics/WorkspaceObjects';
 import { InteractivePiano, KitchenArticulatedUnit } from '../robotics/ArticulatedFixtures';
+import { TactileSfx } from '../core/sfx';
 import {
   DIGIT_FINGER_PRESETS,
   DIGIT_MULTI_STROKES,
@@ -188,12 +189,17 @@ export class SceneManager {
   private keyLight!: THREE.DirectionalLight;
   private rimLight!: THREE.DirectionalLight;
   private reticles: Record<string, THREE.Mesh> = {};
+  private dropLines: Record<string, THREE.Line> = {};
+  private lockHaloMesh: THREE.Mesh | null = null;
+  private sfx = new TactileSfx();
 
   private currentSceneId: SceneId = 'kitchen-vla';
   private armDof: ArmDOF = 6;
   private graspPitchMode: GraspPitchMode = 'auto';
   private manualPitchRad = (135 * Math.PI) / 180;
   private clutchActive = false;
+  private wristPipEnabled = true;
+  private performanceMode = false;
   private simTime = 0;
 
   // Claw Arcade mini-game state
@@ -218,10 +224,15 @@ export class SceneManager {
   private mousePos: Vec3 = { x: 0.0, y: 0.28, z: 0.24 };
   private mouseGrasp = false;
 
-  // Offscreen canvas for dual-camera JPEG VLA capture
+  // Dedicated 320x180 offscreen WebGLRenderTarget for 48x faster dual-cam VLA RGB capture
+  private readonly captureWidth = 320;
+  private readonly captureHeight = 180;
+  private captureRT: THREE.WebGLRenderTarget;
+  private captureReadBuf: Uint8Array;
   private captureCanvas: HTMLCanvasElement;
   private captureCtx: CanvasRenderingContext2D | null;
-  private pipFrameCounter = 0;
+  private captureImgData: ImageData | null = null;
+  private readonly srgbLut: Uint8Array;
 
   private readonly tmpVec = new THREE.Vector3();
 
@@ -266,9 +277,28 @@ export class SceneManager {
     this.controls.maxPolarAngle = Math.PI * 0.49;
 
     this.captureCanvas = document.createElement('canvas');
-    this.captureCanvas.width = 320;
-    this.captureCanvas.height = 180;
+    this.captureCanvas.width = this.captureWidth;
+    this.captureCanvas.height = this.captureHeight;
     this.captureCtx = this.captureCanvas.getContext('2d');
+    if (this.captureCtx) {
+      this.captureImgData = this.captureCtx.createImageData(this.captureWidth, this.captureHeight);
+    }
+    this.captureRT = new THREE.WebGLRenderTarget(this.captureWidth, this.captureHeight, {
+      minFilter: THREE.LinearFilter,
+      magFilter: THREE.LinearFilter,
+      format: THREE.RGBAFormat,
+      type: THREE.UnsignedByteType,
+      depthBuffer: true,
+    });
+    this.captureReadBuf = new Uint8Array(this.captureWidth * this.captureHeight * 4);
+    this.srgbLut = new Uint8Array(256);
+    for (let i = 0; i < 256; i++) {
+      this.srgbLut[i] = Math.min(255, Math.round(Math.pow(i / 255, 1 / 2.2) * 255));
+    }
+
+    // WebGL context loss/restore recovery for long-running stability
+    this.renderer.domElement.addEventListener('webglcontextlost', this.handleContextLost, false);
+    this.renderer.domElement.addEventListener('webglcontextrestored', this.handleContextRestored, false);
 
     this.setupLights();
     this.scene.add(this.envGroup);
@@ -304,6 +334,7 @@ export class SceneManager {
   }
 
   private buildEnvironmentForScene(id: SceneId): void {
+    disposeObject3D(this.envGroup);
     this.envGroup.clear();
 
     if (id === 'kitchen-vla') {
@@ -536,18 +567,47 @@ export class SceneManager {
     }
   }
 
-  private createReticle(color: number): THREE.Mesh {
-    const geom = new THREE.RingGeometry(0.016, 0.025, 24);
+  private createReticle(color: number, armId: string): THREE.Mesh {
+    const geom = new THREE.RingGeometry(0.016, 0.026, 24);
     const mat = new THREE.MeshBasicMaterial({
       color,
       side: THREE.DoubleSide,
       transparent: true,
-      opacity: 0.7,
+      opacity: 0.78,
     });
     const mesh = new THREE.Mesh(geom, mat);
     mesh.rotation.x = -Math.PI / 2;
     this.sceneGroup.add(mesh);
+
+    // Vertical laser drop-line from TCP down to tabletop for instant 3D depth perception
+    const lineGeom = new THREE.BufferGeometry();
+    lineGeom.setAttribute('position', new THREE.BufferAttribute(new Float32Array(6), 3));
+    const lineMat = new THREE.LineBasicMaterial({
+      color,
+      transparent: true,
+      opacity: 0.52,
+    });
+    const dropLine = new THREE.Line(lineGeom, lineMat);
+    dropLine.frustumCulled = false;
+    this.sceneGroup.add(dropLine);
+    this.dropLines[armId] = dropLine;
+
     return mesh;
+  }
+
+  private createTargetLockHalo(): THREE.Mesh {
+    const geom = new THREE.RingGeometry(0.056, 0.072, 32);
+    const mat = new THREE.MeshBasicMaterial({
+      color: 0x10b981,
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.9,
+    });
+    const halo = new THREE.Mesh(geom, mat);
+    halo.rotation.x = -Math.PI / 2;
+    halo.visible = false;
+    this.sceneGroup.add(halo);
+    return halo;
   }
 
   private createDigitBoard(): DigitBoardHandle {
@@ -667,6 +727,35 @@ export class SceneManager {
     return this.clutchActive;
   }
 
+  public setWristPipEnabled(on: boolean): void {
+    this.wristPipEnabled = on;
+  }
+
+  public setPerformanceMode(fast: boolean): void {
+    this.performanceMode = fast;
+    this.renderer.shadowMap.enabled = !fast;
+    this.keyLight.castShadow = !fast;
+    this.renderer.setPixelRatio(fast ? 1.0 : Math.min(window.devicePixelRatio, 1.5));
+    this.handleResize();
+  }
+
+  public isPerformanceMode(): boolean {
+    return this.performanceMode;
+  }
+
+  public setSfxEnabled(on: boolean): void {
+    this.sfx.enabled = on;
+  }
+
+  public isSfxEnabled(): boolean {
+    return this.sfx.enabled;
+  }
+
+  public unlockAllAudio(): void {
+    this.sfx.unlock();
+    this.pianoUnit?.unlockAudio();
+  }
+
   /** Domain Randomization: randomizes tabletop prop poses & lighting warmth/intensity */
   public randomizeDomain(): void {
     this.objects.randomizeLayout(0.075);
@@ -694,12 +783,16 @@ export class SceneManager {
     this.jerkSamples = 0;
 
     this.buildEnvironmentForScene(id);
+    disposeObject3D(this.sceneGroup);
+    disposeObject3D(this.digitStrokeGroup);
     this.sceneGroup.clear();
     this.digitStrokeGroup.clear();
     this.objects.clear();
     this.arms = [];
     this.trails = [];
     this.reticles = {};
+    this.dropLines = {};
+    this.lockHaloMesh = this.createTargetLockHalo();
     this.kitchenUnit = null;
     this.pianoUnit = null;
     this.stageRing = null;
@@ -718,7 +811,7 @@ export class SceneManager {
       });
       this.arms.push(arm);
       this.sceneGroup.add(arm.root);
-      this.reticles.main = this.createReticle(0x0ea5e9);
+      this.reticles.main = this.createReticle(0x0ea5e9, 'main');
 
       // Articulated kitchen drawer & tactile appliance power switch on back-right counter
       this.kitchenUnit = new KitchenArticulatedUnit([0.42, 0, -0.02]);
@@ -782,7 +875,7 @@ export class SceneManager {
       });
       this.arms.push(arm);
       this.sceneGroup.add(arm.root);
-      this.reticles.main = this.createReticle(0x0284c7);
+      this.reticles.main = this.createReticle(0x0284c7, 'main');
 
       this.objects.addObject({ id: 'office_mug', label: 'coffee_mug', shape: 'mug', color: 0x1e293b, position: [-0.24, 0.05, 0.24] });
       this.objects.addObject({ id: 'wireless_mouse', label: 'wireless_mouse', shape: 'mouse', color: 0xf8fafc, position: [-0.04, 0.03, 0.38] });
@@ -802,7 +895,7 @@ export class SceneManager {
       });
       this.arms.push(arm);
       this.sceneGroup.add(arm.root);
-      this.reticles.main = this.createReticle(0xf59e0b);
+      this.reticles.main = this.createReticle(0xf59e0b, 'main');
 
       this.objects.addObject({ id: 'steel_gear', label: 'machined_gear', shape: 'gear', color: 0xcbd5e1, position: [-0.24, 0.04, 0.2] });
       this.objects.addObject({ id: 'brass_shaft', label: 'brass_shaft', shape: 'shaft', color: 0xd97706, position: [-0.36, 0.06, 0.34] });
@@ -822,7 +915,7 @@ export class SceneManager {
       });
       this.arms.push(arm);
       this.sceneGroup.add(arm.root);
-      this.reticles.main = this.createReticle(0x10b981);
+      this.reticles.main = this.createReticle(0x10b981, 'main');
 
       const stand = new THREE.Mesh(
         new THREE.CylinderGeometry(0.085, 0.095, 0.06, 26),
@@ -843,8 +936,8 @@ export class SceneManager {
       const rightArm = new RobotArm({ id: 'right', dof: this.armDof, endEffector: 'gripper', accentColor: 0x10b981, config: { basePosition: { x: 0.38, y: 0, z: -0.26 } } });
       this.arms.push(leftArm, rightArm);
       this.sceneGroup.add(leftArm.root, rightArm.root);
-      this.reticles.left = this.createReticle(0x38bdf8);
-      this.reticles.right = this.createReticle(0x10b981);
+      this.reticles.left = this.createReticle(0x38bdf8, 'left');
+      this.reticles.right = this.createReticle(0x10b981, 'right');
 
       this.objects.addObject({ id: 'coop_bar', label: 'collaborative_bar', shape: 'bar', color: 0x6366f1, position: [0, 0.03, 0.24], requiresBimanual: true });
       this.objects.addObject({ id: 'left_gear', label: 'steel_gear', shape: 'gear', color: 0x38bdf8, position: [-0.44, 0.03, 0.18] });
@@ -862,7 +955,7 @@ export class SceneManager {
       });
       this.arms.push(arm);
       this.sceneGroup.add(arm.root);
-      this.reticles.main = this.createReticle(0xf472b6);
+      this.reticles.main = this.createReticle(0xf472b6, 'main');
 
       // 5 colorful Gachapon capsules + 1 Golden Star Trophy (+300 pts)
       const caps: Array<[string, number, [number, number, number]]> = [
@@ -1017,6 +1110,14 @@ export class SceneManager {
     }
   }
 
+  public setMouseDepthZ(z: number): void {
+    this.mousePos.z = clamp(z, -0.08, 0.58);
+  }
+
+  public getMouseDepthZ(): number {
+    return this.mousePos.z;
+  }
+
   public setMouseGrasp(active: boolean): void {
     this.mouseGrasp = active;
   }
@@ -1068,7 +1169,7 @@ export class SceneManager {
       this.kitchenUnit.setDrawerOpen(frame.articulated.drawerOpen);
     }
     this.controls.update();
-    this.renderer.render(this.scene, this.camera);
+    this.renderMainAndPip();
   }
 
   public update(
@@ -1110,10 +1211,30 @@ export class SceneManager {
       arm.update(safeDt);
     }
 
-    this.objects.update(this.arms, safeDt);
-    this.kitchenUnit?.update(this.arms, safeDt);
+    const objEvents = this.objects.update(this.arms, safeDt);
+    const kitchenEvents = this.kitchenUnit?.update(this.arms, safeDt);
     if (this.pianoUnit) {
       playedNote = this.pianoUnit.update(this.arms, safeDt);
+    }
+
+    // Play crisp tactile SFX when user is actively teleoperating (skip noisy demo loop spam)
+    if (mode !== 'demo') {
+      if (objEvents.grasped) this.sfx.playGrasp();
+      if (objEvents.released) this.sfx.playRelease();
+      if (objEvents.newlyPlacedInZone) this.sfx.playSuccess();
+      if (kitchenEvents?.buttonToggled) this.sfx.playSwitch();
+    }
+
+    // Update target-lock halo ring on tabletop
+    if (this.lockHaloMesh) {
+      if (objEvents.lockTargetPos) {
+        this.lockHaloMesh.visible = true;
+        this.lockHaloMesh.position.set(objEvents.lockTargetPos.x, 0.008, objEvents.lockTargetPos.z);
+        const pulse = 1 + Math.sin(this.simTime * 10) * 0.1;
+        this.lockHaloMesh.scale.set(pulse, pulse, 1);
+      } else {
+        this.lockHaloMesh.visible = false;
+      }
     }
 
     // Claw Arcade timer, scoring & smoothness tracker
@@ -1135,16 +1256,29 @@ export class SceneManager {
       }
     }
 
+    // Update ground reticle & vertical laser drop-line (turns emerald on target lock!)
     for (const arm of this.arms) {
       const reticle = this.reticles[arm.id];
-      if (reticle) {
+      const dropLine = this.dropLines[arm.id];
+      if (reticle || dropLine) {
         arm.getTcpWorldPosition(this.tmpVec);
-        reticle.position.set(this.tmpVec.x, 0.006, this.tmpVec.z);
+        const locked = objEvents.lockedArmIds.has(arm.id);
+        if (reticle) {
+          reticle.position.set(this.tmpVec.x, 0.006, this.tmpVec.z);
+          (reticle.material as THREE.MeshBasicMaterial).color.setHex(locked ? 0x10b981 : 0x38bdf8);
+        }
+        if (dropLine) {
+          const posAttr = dropLine.geometry.getAttribute('position') as THREE.BufferAttribute;
+          posAttr.setXYZ(0, this.tmpVec.x, this.tmpVec.y, this.tmpVec.z);
+          posAttr.setXYZ(1, this.tmpVec.x, 0.006, this.tmpVec.z);
+          posAttr.needsUpdate = true;
+          (dropLine.material as THREE.LineBasicMaterial).color.setHex(locked ? 0x10b981 : 0x38bdf8);
+        }
       }
     }
 
     this.controls.update();
-    this.renderer.render(this.scene, this.camera);
+    this.renderMainAndPip();
 
     return { activeDigit: reportedDigit, beatPulse, playedNote };
   }
@@ -1680,46 +1814,67 @@ export class SceneManager {
   }
 
   /**
-   * Renders the primary arm's live Wrist Eye-in-Hand Camera into a small PiP 2D canvas.
+   * Renders the main 3D viewport + zero-copy GPU-native Wrist Eye-in-Hand Camera PiP
+   * using WebGL setScissor/setViewport (zero GPU->CPU readback stall!).
    */
-  public renderWristPip(pipCanvas: HTMLCanvasElement): void {
-    const arm = this.arms[0];
-    if (!arm) return;
-    this.pipFrameCounter++;
-    if (this.pipFrameCounter % 2 !== 0) return; // Render PiP at 30 Hz for smooth zero-jank perf
+  private renderMainAndPip(): void {
+    const fullW = this.container.clientWidth || 800;
+    const fullH = Math.max(1, this.container.clientHeight || 600);
 
-    const ctx = pipCanvas.getContext('2d');
-    if (!ctx) return;
-
-    this.renderer.render(this.scene, arm.wristCamera);
-    ctx.drawImage(this.renderer.domElement, 0, 0, pipCanvas.width, pipCanvas.height);
-
-    // Subtle targeting crosshair reticle
-    const cx = pipCanvas.width / 2;
-    const cy = pipCanvas.height / 2;
-    ctx.strokeStyle = 'rgba(56, 189, 248, 0.72)';
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    ctx.moveTo(cx - 10, cy);
-    ctx.lineTo(cx + 10, cy);
-    ctx.moveTo(cx, cy - 10);
-    ctx.lineTo(cx, cy + 10);
-    ctx.stroke();
-
-    // Restore main viewport render
+    this.renderer.setScissorTest(false);
+    this.renderer.setViewport(0, 0, fullW, fullH);
     this.renderer.render(this.scene, this.camera);
+
+    const primaryArm = this.arms[0];
+    if (this.wristPipEnabled && primaryArm && fullW > 360 && fullH > 220) {
+      const pipW = 224;
+      const pipH = 126;
+      const pipX = 14;
+      const pipY = 14; // WebGL bottom-left origin matches CSS bottom: 14px!
+
+      this.renderer.setScissorTest(true);
+      this.renderer.setViewport(pipX, pipY, pipW, pipH);
+      this.renderer.setScissor(pipX, pipY, pipW, pipH);
+      this.renderer.clearDepth();
+      this.renderer.render(this.scene, primaryArm.wristCamera);
+      this.renderer.setScissorTest(false);
+      this.renderer.setViewport(0, 0, fullW, fullH);
+    }
   }
 
+  /**
+   * 48x faster RGB observation capture: renders camera directly into a compact 320x180
+   * WebGLRenderTarget (57.6K pixels instead of 2.8M full-screen pixels) without touching
+   * the main display framebuffer.
+   */
   private renderCameraToJpeg(cam: THREE.Camera): Uint8Array | null {
-    if (!this.captureCtx) return null;
+    if (!this.captureCtx || !this.captureImgData) return null;
+    const w = this.captureWidth;
+    const h = this.captureHeight;
+
+    const prevRT = this.renderer.getRenderTarget();
+    this.renderer.setRenderTarget(this.captureRT);
     this.renderer.render(this.scene, cam);
-    this.captureCtx.drawImage(
-      this.renderer.domElement,
-      0,
-      0,
-      this.captureCanvas.width,
-      this.captureCanvas.height
-    );
+    this.renderer.readRenderTargetPixels(this.captureRT, 0, 0, w, h, this.captureReadBuf);
+    this.renderer.setRenderTarget(prevRT);
+
+    // Flip vertically (WebGL bottom-up -> Canvas top-down) and apply fast sRGB LUT
+    const dst = this.captureImgData.data;
+    const src = this.captureReadBuf;
+    const lut = this.srgbLut;
+    const rowStride = w * 4;
+    for (let y = 0; y < h; y++) {
+      const srcRow = (h - 1 - y) * rowStride;
+      const dstRow = y * rowStride;
+      for (let x = 0; x < rowStride; x += 4) {
+        dst[dstRow + x] = lut[src[srcRow + x]];
+        dst[dstRow + x + 1] = lut[src[srcRow + x + 1]];
+        dst[dstRow + x + 2] = lut[src[srcRow + x + 2]];
+        dst[dstRow + x + 3] = 255;
+      }
+    }
+
+    this.captureCtx.putImageData(this.captureImgData, 0, 0);
     const dataUrl = this.captureCanvas.toDataURL('image/jpeg', 0.78);
     const base64 = dataUrl.split(',')[1];
     if (!base64) return null;
@@ -1736,9 +1891,16 @@ export class SceneManager {
     const exterior = this.renderCameraToJpeg(this.fixedExteriorCamera);
     const primaryArm = this.arms[0];
     const wrist = primaryArm ? this.renderCameraToJpeg(primaryArm.wristCamera) : null;
-    this.renderer.render(this.scene, this.camera);
     return { exterior, wrist };
   }
+
+  private handleContextLost = (e: Event): void => {
+    e.preventDefault();
+  };
+
+  private handleContextRestored = (): void => {
+    this.loadScene(this.currentSceneId);
+  };
 
   private handleResize = (): void => {
     const w = this.container.clientWidth || 800;
@@ -1750,6 +1912,13 @@ export class SceneManager {
 
   public dispose(): void {
     window.removeEventListener('resize', this.handleResize);
+    this.renderer.domElement.removeEventListener('webglcontextlost', this.handleContextLost);
+    this.renderer.domElement.removeEventListener('webglcontextrestored', this.handleContextRestored);
+    disposeObject3D(this.envGroup);
+    disposeObject3D(this.sceneGroup);
+    disposeObject3D(this.digitStrokeGroup);
+    this.objects.clear();
+    this.captureRT.dispose();
     this.controls.dispose();
     this.renderer.dispose();
   }

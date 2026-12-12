@@ -2,6 +2,8 @@ import './style.css';
 import { SCENES, t } from './i18n';
 import type {
   ArmDOF,
+  ArmTelemetry,
+  ArticulatedStateTelemetry,
   ControlMode,
   ExportFormat,
   GraspPitchMode,
@@ -28,6 +30,15 @@ function byId<T extends HTMLElement>(id: string): T {
   return el as T;
 }
 
+interface TelemetryCardNodes {
+  headTitle: HTMLElement;
+  headStatus: HTMLElement;
+  tcpValue: HTMLElement;
+  artRow: HTMLElement;
+  artValue: HTMLElement;
+  jointCells: HTMLElement[];
+}
+
 class WebHandTeleopApp {
   private lang: Language = navigator.language.toLowerCase().startsWith('zh') ? 'zh' : 'en';
   private controlMode: ControlMode = 'demo';
@@ -40,11 +51,16 @@ class WebHandTeleopApp {
 
   private pipVisible = true;
   private autoRandomize = false;
+  private ramWarned = false;
 
   // Replay state
   private replayEpisode: RecordedEpisode | null = null;
   private replayFrameFloat = 0;
   private replayPaused = false;
+
+  // Persistent zero-allocation telemetry DOM cache
+  private telemCacheKey = '';
+  private telemCards: TelemetryCardNodes[] = [];
 
   private lastFrameMs = performance.now();
   private renderFps = 60;
@@ -64,7 +80,6 @@ class WebHandTeleopApp {
   private hudSceneTipEl = byId<HTMLElement>('hud-scene-tip');
   private hudContextBarEl = byId<HTMLElement>('hud-context-bar');
   private wristPipCardEl = byId<HTMLElement>('wrist-pip-card');
-  private wristPipCanvasEl = byId<HTMLCanvasElement>('wrist-pip-canvas');
   private replayBarEl = byId<HTMLElement>('replay-bar');
   private replayScrubberEl = byId<HTMLInputElement>('replay-scrubber');
   private replayLabelEl = byId<HTMLElement>('replay-label');
@@ -79,8 +94,10 @@ class WebHandTeleopApp {
   private camDotEl = byId<HTMLElement>('cam-dot');
   private videoEl = byId<HTMLVideoElement>('webcam-video');
   private overlayEl = byId<HTMLCanvasElement>('webcam-overlay');
+  private cameraSelectEl = byId<HTMLSelectElement>('sel-camera');
   private telemetryBodyEl = byId<HTMLElement>('telemetry-body');
   private telemetryArmCountEl = byId<HTMLElement>('telemetry-arm-count');
+  private onboardingPillEl = byId<HTMLElement>('onboarding-pill');
   private toastEl = byId<HTMLElement>('toast');
 
   constructor() {
@@ -120,6 +137,15 @@ class WebHandTeleopApp {
     this.bindUIEvents();
     this.bindViewportInteractions(viewport);
     this.applyLanguage();
+
+    // First-time onboarding pill (only shown when user hasn't dismissed it)
+    try {
+      if (!localStorage.getItem('webhand_onboard_v4') && !window.location.search.includes('nohint=1')) {
+        this.onboardingPillEl.classList.remove('hidden');
+      }
+    } catch {
+      // Ignore storage restrictions
+    }
 
     const params = new URLSearchParams(window.location.search);
     const urlDof = Number(params.get('dof'));
@@ -168,6 +194,7 @@ class WebHandTeleopApp {
 
   private setPipVisible(on: boolean): void {
     this.pipVisible = on;
+    this.sceneManager.setWristPipEnabled(on);
     this.wristPipCardEl.classList.toggle('hidden', !on);
     byId('btn-toggle-pip').classList.toggle('active-chip', on);
   }
@@ -360,6 +387,27 @@ class WebHandTeleopApp {
         }
       }
 
+      // Touch & Trackpad friendly Depth Z slider
+      const depthWrap = document.createElement('label');
+      depthWrap.className = 'depth-slider-wrap';
+      depthWrap.innerHTML = `<span>Z</span>`;
+      const depthInput = document.createElement('input');
+      depthInput.type = 'range';
+      depthInput.min = '-0.06';
+      depthInput.max = '0.56';
+      depthInput.step = '0.01';
+      depthInput.value = this.sceneManager.getMouseDepthZ().toFixed(2);
+      const depthVal = document.createElement('span');
+      depthVal.textContent = `${depthInput.value}m`;
+      depthInput.addEventListener('input', () => {
+        const z = Number(depthInput.value);
+        this.sceneManager.setMouseDepthZ(z);
+        depthVal.textContent = `${z.toFixed(2)}m`;
+      });
+      depthWrap.appendChild(depthInput);
+      depthWrap.appendChild(depthVal);
+      this.hudContextBarEl.appendChild(depthWrap);
+
       const graspBtn = document.createElement('button');
       graspBtn.className = 'btn btn-emerald btn-sm';
       graspBtn.textContent = t('graspBtn', this.lang);
@@ -395,7 +443,25 @@ class WebHandTeleopApp {
     byId('btn-clutch').classList.toggle('btn-secondary', !on);
   }
 
-  private async toggleCamera(forceOn?: boolean): Promise<void> {
+  private async refreshCameraDevices(): Promise<void> {
+    const devices = await this.tracker.listVideoDevices();
+    if (devices.length <= 1) {
+      this.cameraSelectEl.classList.add('hidden');
+      return;
+    }
+    const activeId = this.tracker.getStatus().activeDeviceId;
+    this.cameraSelectEl.innerHTML = '';
+    for (const d of devices) {
+      const opt = document.createElement('option');
+      opt.value = d.deviceId;
+      opt.textContent = d.label;
+      if (d.deviceId === activeId) opt.selected = true;
+      this.cameraSelectEl.appendChild(opt);
+    }
+    this.cameraSelectEl.classList.remove('hidden');
+  }
+
+  private async toggleCamera(forceOn?: boolean, deviceId?: string): Promise<void> {
     const status = this.tracker.getStatus();
     const shouldStart = forceOn !== undefined ? forceOn : !status.cameraActive;
 
@@ -408,18 +474,20 @@ class WebHandTeleopApp {
       btnQuick.disabled = true;
       btnSide.disabled = true;
 
-      const ok = await this.tracker.startCamera();
+      const ok = await this.tracker.startCamera(deviceId);
       btnQuick.disabled = false;
       btnSide.disabled = false;
 
       if (ok) {
         this.camPlaceholderEl.classList.add('hidden');
         this.camDotEl.classList.add('online');
+        this.onboardingPillEl.classList.add('hidden');
         this.setControlMode('webcam');
+        void this.refreshCameraDevices();
         this.showToast(
           this.lang === 'zh'
-            ? '摄像头手势追踪已就绪！按 R 校准中心，按住 Shift 激活离合器'
-            : 'Hand tracking live! Press R to recenter, hold Shift for clutch.'
+            ? '摄像头手势追踪已就绪！按 R 居中，看到绿色锁定环时捏合抓取'
+            : 'Hand tracking live! Press R to center; pinch on green target lock.'
         );
       } else {
         const err = this.tracker.getStatus().error ?? 'Permission denied';
@@ -434,6 +502,7 @@ class WebHandTeleopApp {
       this.tracker.stopCamera();
       this.camPlaceholderEl.classList.remove('hidden');
       this.camDotEl.classList.remove('online');
+      this.cameraSelectEl.classList.add('hidden');
       this.camStatusTextEl.textContent =
         this.lang === 'zh'
           ? '点击「开启摄像头」激活 21 点手势追踪'
@@ -493,6 +562,20 @@ class WebHandTeleopApp {
     byId('btn-quick-cam').addEventListener('click', () => void this.toggleCamera());
     byId('btn-cam-toggle').addEventListener('click', () => void this.toggleCamera());
 
+    this.cameraSelectEl.addEventListener('change', () => {
+      const id = this.cameraSelectEl.value;
+      if (id) void this.toggleCamera(true, id);
+    });
+
+    byId('btn-dismiss-onboarding').addEventListener('click', () => {
+      this.onboardingPillEl.classList.add('hidden');
+      try {
+        localStorage.setItem('webhand_onboard_v4', '1');
+      } catch {
+        // Ignore
+      }
+    });
+
     byId('btn-recenter').addEventListener('click', () => {
       this.tracker.recenter();
       this.showToast(this.lang === 'zh' ? '已校准当前手掌为工作空间中心' : 'Workspace center calibrated');
@@ -504,6 +587,27 @@ class WebHandTeleopApp {
 
     byId('btn-toggle-pip').addEventListener('click', () => this.setPipVisible(!this.pipVisible));
 
+    byId('btn-perf-mode').addEventListener('click', () => {
+      const next = !this.sceneManager.isPerformanceMode();
+      this.sceneManager.setPerformanceMode(next);
+      byId('btn-perf-mode').classList.toggle('active-chip', next);
+      this.showToast(
+        this.lang === 'zh'
+          ? next
+            ? '已开启极速模式（关闭实时阴影，显著提升低配设备帧率）'
+            : '已恢复高质量光影渲染'
+          : next
+            ? 'Fast GPU mode enabled (shadows off for max FPS)'
+            : 'High-quality studio shadows restored'
+      );
+    });
+
+    byId('btn-sfx-toggle').addEventListener('click', () => {
+      const next = !this.sceneManager.isSfxEnabled();
+      this.sceneManager.setSfxEnabled(next);
+      byId('btn-sfx-toggle').classList.toggle('active-chip', next);
+    });
+
     byId('btn-randomize').addEventListener('click', () => {
       this.sceneManager.randomizeDomain();
       this.showToast(
@@ -513,7 +617,6 @@ class WebHandTeleopApp {
       );
     });
 
-    // One-Click WebM 3D Viewport Video Recorder
     const btnVid = byId<HTMLButtonElement>('btn-record-video');
     btnVid.addEventListener('click', () => {
       if (this.videoRecorder.isRecording()) {
@@ -602,6 +705,10 @@ class WebHandTeleopApp {
       applyHz(clamped);
     });
 
+    byId<HTMLSelectElement>('sel-rgb-hz').addEventListener('change', (e) => {
+      this.recorder.setRgbMaxHz(Number((e.target as HTMLSelectElement).value));
+    });
+
     byId<HTMLSelectElement>('sel-format').addEventListener('change', (e) => {
       this.recorder.setFormat((e.target as HTMLSelectElement).value as ExportFormat);
     });
@@ -633,7 +740,6 @@ class WebHandTeleopApp {
       }
     });
 
-    // Record / Stop & Queue Episode
     byId('btn-rec-toggle').addEventListener('click', () => {
       this.stopReplay();
       if (this.recorder.isRecording()) {
@@ -663,7 +769,6 @@ class WebHandTeleopApp {
       }
     });
 
-    // Export Latest Single Episode
     byId('btn-export').addEventListener('click', async () => {
       const queue = this.recorder.getQueue();
       const ep = queue[queue.length - 1] ?? this.recorder.buildCurrentEpisode();
@@ -678,7 +783,6 @@ class WebHandTeleopApp {
       );
     });
 
-    // Export Entire Multi-Episode LeRobot Dataset ZIP
     byId('btn-export-batch').addEventListener('click', async () => {
       const queue = this.recorder.getQueue();
       if (queue.length === 0) return;
@@ -691,7 +795,6 @@ class WebHandTeleopApp {
       );
     });
 
-    // Replay Scrubber Controls
     this.replayScrubberEl.addEventListener('input', () => {
       this.replayPaused = true;
       this.replayFrameFloat = Number(this.replayScrubberEl.value);
@@ -702,7 +805,6 @@ class WebHandTeleopApp {
     });
     byId('btn-replay-stop').addEventListener('click', () => this.stopReplay());
 
-    // WebSocket Teleop Bridge
     byId('btn-ws-toggle').addEventListener('click', () => {
       const st = this.wsBridge.getStatus().status;
       if (st === 'connected' || st === 'connecting') {
@@ -713,10 +815,8 @@ class WebHandTeleopApp {
       }
     });
 
-    // Unlock piano audio on first user pointer interaction
-    window.addEventListener('pointerdown', () => this.sceneManager.unlockPianoAudio(), { once: false });
+    window.addEventListener('pointerdown', () => this.sceneManager.unlockAllAudio(), { once: false });
 
-    // Keyboard shortcuts
     window.addEventListener('keydown', (e) => {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
       if (e.code === 'Space') {
@@ -744,23 +844,23 @@ class WebHandTeleopApp {
   }
 
   private bindViewportInteractions(viewport: HTMLElement): void {
-    viewport.addEventListener('pointermove', (e) => {
+    const updateFromClient = (clientX: number, clientY: number, wheelDelta?: number) => {
       if (this.controlMode !== 'mouse') return;
       const rect = viewport.getBoundingClientRect();
-      const nx = ((e.clientX - rect.left) / rect.width) * 2 - 1;
-      const ny = -(((e.clientY - rect.top) / rect.height) * 2 - 1);
-      this.sceneManager.setMousePointer(nx, ny);
-    });
+      const nx = ((clientX - rect.left) / rect.width) * 2 - 1;
+      const ny = -(((clientY - rect.top) / rect.height) * 2 - 1);
+      this.sceneManager.setMousePointer(nx, ny, wheelDelta);
+    };
+
+    viewport.addEventListener('pointermove', (e) => updateFromClient(e.clientX, e.clientY));
+    viewport.addEventListener('pointerdown', (e) => updateFromClient(e.clientX, e.clientY));
 
     viewport.addEventListener(
       'wheel',
       (e) => {
         if (this.controlMode !== 'mouse') return;
         e.preventDefault();
-        const rect = viewport.getBoundingClientRect();
-        const nx = ((e.clientX - rect.left) / rect.width) * 2 - 1;
-        const ny = -(((e.clientY - rect.top) / rect.height) * 2 - 1);
-        this.sceneManager.setMousePointer(nx, ny, e.deltaY);
+        updateFromClient(e.clientX, e.clientY, e.deltaY);
       },
       { passive: false }
     );
@@ -784,6 +884,9 @@ class WebHandTeleopApp {
     byId('btn-reset-scene').textContent = t('resetScene', l);
     byId('btn-randomize').textContent = t('randomize', l);
     byId('btn-toggle-pip').textContent = t('wristPip', l);
+    byId('btn-perf-mode').textContent = t('perfMode', l);
+    byId('btn-sfx-toggle').textContent = t('sfxToggle', l);
+    byId('onboarding-text').textContent = t('onboardingText', l);
     byId('btn-record-video').textContent = this.videoRecorder.isRecording()
       ? t('stopVideo', l)
       : t('recordVideo', l);
@@ -797,7 +900,7 @@ class WebHandTeleopApp {
     byId('lbl-save-dir').textContent = t('saveLocation', l);
     byId('btn-pick-folder').textContent = t('pickFolder', l);
     if (!this.saveDirHandle) byId('lbl-folder-name').textContent = t('folderDefault', l);
-    byId('lbl-include-rgb').textContent = t('includeRgb', l);
+    byId('lbl-include-rgb').textContent = l === 'zh' ? '双视角 RGB' : 'Dual RGB';
     byId('lbl-auto-rand').textContent = t('autoRandomize', l);
     byId('btn-export').textContent = t('exportSingle', l);
     byId('lbl-ws-title').textContent = t('wsBridgeTitle', l);
@@ -825,6 +928,77 @@ class WebHandTeleopApp {
     this.toastEl.classList.remove('hidden');
     if (this.toastTimer !== null) window.clearTimeout(this.toastTimer);
     this.toastTimer = window.setTimeout(() => this.toastEl.classList.add('hidden'), 3400);
+  }
+
+  /**
+   * Zero-allocation telemetry updater: builds DOM nodes only when arm layout/DOF changes,
+   * then mutates textContent in place (zero GC churn / DOM layout thrashing).
+   */
+  private updateTelemetryCardsInPlace(
+    arms: ArmTelemetry[],
+    art: ArticulatedStateTelemetry | undefined
+  ): void {
+    const key = `${arms.map((a) => `${a.id}:${a.dof}`).join('|')}|${art ? '1' : '0'}`;
+    if (key !== this.telemCacheKey) {
+      this.telemCacheKey = key;
+      this.telemetryBodyEl.innerHTML = '';
+      this.telemCards = [];
+
+      arms.forEach((a, idx) => {
+        const card = document.createElement('div');
+        card.className = 'arm-telem-card';
+
+        const head = document.createElement('div');
+        head.className = 'arm-telem-head';
+        const headTitle = document.createElement('span');
+        const headStatus = document.createElement('span');
+        head.append(headTitle, headStatus);
+
+        const tcpRow = document.createElement('div');
+        tcpRow.className = 'arm-telem-row';
+        const tcpLabel = document.createElement('span');
+        tcpLabel.textContent = 'TCP (m)';
+        const tcpValue = document.createElement('span');
+        tcpRow.append(tcpLabel, tcpValue);
+
+        const artRow = document.createElement('div');
+        artRow.className = 'arm-telem-row';
+        const artLabel = document.createElement('span');
+        artLabel.textContent = 'DRAWER / BTN';
+        const artValue = document.createElement('span');
+        artRow.append(artLabel, artValue);
+        if (!art || idx > 0) artRow.classList.add('hidden');
+
+        const grid = document.createElement('div');
+        grid.className = 'joints-grid';
+        const jointCells: HTMLElement[] = [];
+        for (let j = 0; j < a.dof; j++) {
+          const cell = document.createElement('span');
+          grid.appendChild(cell);
+          jointCells.push(cell);
+        }
+
+        card.append(head, tcpRow, artRow, grid);
+        this.telemetryBodyEl.appendChild(card);
+        this.telemCards.push({ headTitle, headStatus, tcpValue, artRow, artValue, jointCells });
+      });
+    }
+
+    for (let i = 0; i < arms.length && i < this.telemCards.length; i++) {
+      const a = arms[i];
+      const nodes = this.telemCards[i];
+      nodes.headTitle.textContent = `ARM [${a.id.toUpperCase()} · ${a.dof}DOF]`;
+      nodes.headStatus.textContent = a.isGrasping
+        ? '● GRASP'
+        : `GRIP ${(a.gripperState * 100).toFixed(0)}%`;
+      nodes.tcpValue.textContent = `${a.eePosition.x.toFixed(3)}, ${a.eePosition.y.toFixed(3)}, ${a.eePosition.z.toFixed(3)}`;
+      if (art && i === 0) {
+        nodes.artValue.textContent = `${Math.round(art.drawerOpen * 100)}% · ${art.buttonPressed ? 'ON' : 'OFF'}`;
+      }
+      for (let j = 0; j < nodes.jointCells.length && j < a.jointPositions.length; j++) {
+        nodes.jointCells[j].textContent = `J${j + 1} ${((a.jointPositions[j] * 180) / Math.PI).toFixed(0)}°`;
+      }
+    }
   }
 
   private updateHudAndTelemetry(nowMs: number, activeDigit: number | null): void {
@@ -871,8 +1045,20 @@ class WebHandTeleopApp {
     byId('vla-ep-id').textContent = recStats.episodeId;
     byId('stat-frames').textContent = String(recStats.frameCount);
     byId('stat-hz').textContent = recStats.effectiveHz.toFixed(1);
-    byId('stat-rgb').textContent = String(recStats.imageCount);
     byId('stat-queue').textContent = String(recStats.queueCount);
+    byId('stat-ram').textContent = `${recStats.estimatedRamMB.toFixed(1)}M`;
+
+    if (recStats.estimatedRamMB > 220 && !this.ramWarned) {
+      this.ramWarned = true;
+      this.showToast(
+        this.lang === 'zh'
+          ? '提示：当前缓存数据超过 220 MB，建议先打包导出释放内存'
+          : 'Memory notice: >220 MB buffered. Export your dataset soon to free RAM.'
+      );
+    } else if (recStats.estimatedRamMB < 100) {
+      this.ramWarned = false;
+    }
+
     if (recStats.recording) {
       this.hudRecBadgeEl.textContent = `● REC ${recStats.frameCount}f · ${recStats.effectiveHz.toFixed(0)}Hz`;
     }
@@ -888,31 +1074,7 @@ class WebHandTeleopApp {
       arms[0]?.handJoints.length ? `${dof}+16 DOF` : `${dof}-DOF`
     }`;
 
-    const art = this.sceneManager.getArticulatedState();
-    const artHtml = art
-      ? `<div class="arm-telem-row"><span>DRAWER / BTN</span><span>${Math.round(art.drawerOpen * 100)}% · ${art.buttonPressed ? 'ON' : 'OFF'}</span></div>`
-      : '';
-
-    this.telemetryBodyEl.innerHTML = arms
-      .map((a, idx) => {
-        const degCells = a.jointPositions
-          .map((r, i) => `<span>J${i + 1} ${((r * 180) / Math.PI).toFixed(0)}°</span>`)
-          .join('');
-        return `
-        <div class="arm-telem-card">
-          <div class="arm-telem-head">
-            <span>ARM [${a.id.toUpperCase()} · ${a.dof}DOF]</span>
-            <span>${a.isGrasping ? '● GRASP' : `GRIP ${(a.gripperState * 100).toFixed(0)}%`}</span>
-          </div>
-          <div class="arm-telem-row">
-            <span>TCP (m)</span>
-            <span>${a.eePosition.x.toFixed(3)}, ${a.eePosition.y.toFixed(3)}, ${a.eePosition.z.toFixed(3)}</span>
-          </div>
-          ${idx === 0 ? artHtml : ''}
-          <div class="joints-grid">${degCells}</div>
-        </div>`;
-      })
-      .join('');
+    this.updateTelemetryCardsInPlace(arms, this.sceneManager.getArticulatedState());
   }
 
   private startLoop(): void {
@@ -931,7 +1093,6 @@ class WebHandTeleopApp {
       let activeDigit: number | null = null;
 
       if (this.replayEpisode) {
-        // 3D Episode Trajectory Replay Mode
         const ep = this.replayEpisode;
         if (!this.replayPaused) {
           this.replayFrameFloat += dt * Math.max(5, ep.meta.effectiveHz || ep.meta.targetHz);
@@ -953,7 +1114,6 @@ class WebHandTeleopApp {
         const armTelems = this.sceneManager.getArmTelemetries();
         const artState = this.sceneManager.getArticulatedState();
 
-        // Stream over WebSocket if connected
         this.wsBridge.maybeStream(
           nowMs,
           this.sceneManager.getSceneId(),
@@ -976,10 +1136,6 @@ class WebHandTeleopApp {
             () => this.sceneManager.captureDualRgbObservations()
           );
         }
-      }
-
-      if (this.pipVisible) {
-        this.sceneManager.renderWristPip(this.wristPipCanvasEl);
       }
 
       if (nowMs - this.uiThrottleMs >= 110) {
