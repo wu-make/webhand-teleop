@@ -1,6 +1,7 @@
 import type {
   ArmDOF,
   ArmTelemetry,
+  ArticulatedStateTelemetry,
   ControlMode,
   EpisodeMetadata,
   ExportFormat,
@@ -20,13 +21,14 @@ export interface RecorderStats {
   imageCount: number;
   durationSec: number;
   episodeId: string;
+  queueCount: number;
 }
 
 /**
- * High-precision configurable-Hz (5–100 Hz) multi-modal VLA episode recorder.
- * Records synchronized proprioception (5/6/7-DOF), absolute & delta EE actions,
- * object poses, language instruction, task reward/success, and dual-view
- * (Fixed Exterior + Wrist Eye-in-Hand) RGB frames.
+ * Multi-Episode configurable-Hz (5–100 Hz) VLA dataset recorder.
+ * Maintains an in-memory Episode Queue so researchers can record batches of trajectories,
+ * replay & prune bad demonstrations, and export either individual episodes or a unified
+ * multi-episode LeRobot v2.1 dataset archive.
  */
 export class VLADataRecorder {
   private recording = false;
@@ -46,6 +48,7 @@ export class VLADataRecorder {
 
   private frames: TelemetryFrame[] = [];
   private images = new Map<string, Uint8Array>();
+  private queue: RecordedEpisode[] = [];
 
   public setTargetHz(hz: number): void {
     this.targetHz = clamp(Math.round(hz), 5, 100);
@@ -80,7 +83,22 @@ export class VLADataRecorder {
   }
 
   public hasData(): boolean {
-    return this.frames.length > 0;
+    return this.frames.length > 0 || this.queue.length > 0;
+  }
+
+  public getQueue(): RecordedEpisode[] {
+    return this.queue;
+  }
+
+  public removeEpisode(episodeId: string): void {
+    this.queue = this.queue.filter((ep) => ep.meta.episodeId !== episodeId);
+  }
+
+  public clearQueue(): void {
+    this.recording = false;
+    this.frames = [];
+    this.images.clear();
+    this.queue = [];
   }
 
   public start(
@@ -104,18 +122,14 @@ export class VLADataRecorder {
   }
 
   public stop(): RecordedEpisode | null {
-    if (!this.recording) return this.buildEpisode();
+    if (!this.recording) return this.queue[this.queue.length - 1] ?? this.buildCurrentEpisode();
     this.recording = false;
-    if (this.frames.length > 0) {
+    const ep = this.buildCurrentEpisode();
+    if (ep) {
+      this.queue.push(ep);
       this.episodeCounter++;
     }
-    return this.buildEpisode();
-  }
-
-  public clear(): void {
-    this.recording = false;
-    this.frames = [];
-    this.images.clear();
+    return ep;
   }
 
   public maybeSample(
@@ -127,6 +141,7 @@ export class VLADataRecorder {
     objects: ObjectTelemetry[],
     recognizedDigits: { left: number | null; right: number | null },
     taskEval: { reward: number; taskSuccess: boolean },
+    articulated?: ArticulatedStateTelemetry,
     captureDualRgb?: () => { exterior: Uint8Array | null; wrist: Uint8Array | null }
   ): boolean {
     if (!this.recording) return false;
@@ -145,11 +160,11 @@ export class VLADataRecorder {
     if (this.includeImages && captureDualRgb) {
       const { exterior, wrist } = captureDualRgb();
       if (exterior && exterior.length > 0) {
-        imageExteriorRef = `images/observation.images.exterior/frame_${padIdx}.jpg`;
+        imageExteriorRef = `images/${this.episodeId}/observation.images.exterior/frame_${padIdx}.jpg`;
         this.images.set(imageExteriorRef, exterior);
       }
       if (wrist && wrist.length > 0) {
-        imageWristRef = `images/observation.images.wrist/frame_${padIdx}.jpg`;
+        imageWristRef = `images/${this.episodeId}/observation.images.wrist/frame_${padIdx}.jpg`;
         this.images.set(imageWristRef, wrist);
       }
     }
@@ -164,6 +179,7 @@ export class VLADataRecorder {
       languageInstruction: this.languageInstruction,
       reward: taskEval.reward,
       taskSuccess: taskEval.taskSuccess,
+      articulated,
       arms,
       objects,
       recognizedDigits,
@@ -194,10 +210,28 @@ export class VLADataRecorder {
       imageCount: this.images.size,
       durationSec: Number(durationSec.toFixed(2)),
       episodeId: this.episodeId,
+      queueCount: this.queue.length,
     };
   }
 
-  public buildEpisode(): RecordedEpisode | null {
+  private computeSmoothnessScore(): number {
+    if (this.frames.length < 3) return 100;
+    let accelSum = 0;
+    let samples = 0;
+    for (let i = 1; i < this.frames.length; i++) {
+      const prev = this.frames[i - 1].arms[0]?.jointVelocities;
+      const cur = this.frames[i].arms[0]?.jointVelocities;
+      if (!prev || !cur) continue;
+      for (let j = 0; j < Math.min(prev.length, cur.length); j++) {
+        accelSum += Math.abs(cur[j] - prev[j]);
+        samples++;
+      }
+    }
+    const meanDeltaV = samples > 0 ? accelSum / samples : 0;
+    return Math.round(clamp(100 - meanDeltaV * 24, 40, 100));
+  }
+
+  public buildCurrentEpisode(): RecordedEpisode | null {
     if (this.frames.length === 0) return null;
     const first = this.frames[0];
     const last = this.frames[this.frames.length - 1];
@@ -210,24 +244,20 @@ export class VLADataRecorder {
     const sceneMeta = SCENES.find((s) => s.id === this.sceneId);
     const armNames = first.arms.map((a) => a.id);
 
-    // State per arm: dof q + dof dq + 7 eePose + 1 gripper + N handJoints
     const stateDim = first.arms.reduce(
       (sum, a) => sum + a.jointPositions.length * 2 + 7 + 1 + a.handJoints.length,
       0
     );
-    // Absolute joint action per arm: dof targetQ + 1 gripperCmd + N handJoints
     const actionDim = first.arms.reduce(
       (sum, a) => sum + a.targetJointPositions.length + 1 + a.handJoints.length,
       0
     );
-    // Delta EE action per arm: [dx, dy, dz, droll, dpitch, dyaw, gripperCmd] = 7
     const deltaActionDim = first.arms.length * 7;
-
     const hasWrist = this.frames.some((f) => Boolean(f.imageWristRef));
 
     const meta: EpisodeMetadata = {
       episodeId: this.episodeId,
-      schemaVersion: 'webhand-vla-2.0',
+      schemaVersion: 'webhand-vla-3.0',
       format: this.format,
       sceneId: this.sceneId,
       dof: this.dof,
@@ -240,6 +270,7 @@ export class VLADataRecorder {
       durationSec: Number(durationSec.toFixed(3)),
       taskSuccess: this.frames.some((f) => f.taskSuccess),
       finalReward: last.reward,
+      smoothnessScore: this.computeSmoothnessScore(),
       createdAtIso: new Date().toISOString(),
       includeImages: this.images.size > 0,
       includeWristImage: hasWrist,
@@ -253,8 +284,8 @@ export class VLADataRecorder {
 
     return {
       meta,
-      frames: this.frames,
-      images: this.images,
+      frames: [...this.frames],
+      images: new Map(this.images),
     };
   }
 }

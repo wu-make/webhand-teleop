@@ -4,6 +4,8 @@ export type SceneId =
   | 'factory-vla'
   | 'dexterous-hand'
   | 'bimanual-coop'
+  | 'claw-arcade'
+  | 'piano-stage'
   | 'gesture-dance'
   | 'digit-studio';
 
@@ -38,7 +40,6 @@ export interface Landmark3D {
   z: number;
 }
 
-/** 16-DOF finger articulation angles (normalized [0, 1] curl + splay) */
 export interface FingerAngles {
   thumbOpposition: number;
   thumbMcp: number;
@@ -67,25 +68,15 @@ export interface HandPoseState {
 export interface ArmTelemetry {
   id: 'left' | 'right' | 'main';
   dof: ArmDOF;
-  /** Variable-length (5, 6, or 7) joint positions in radians */
   jointPositions: number[];
-  /** Variable-length (5, 6, or 7) joint velocities in rad/s */
   jointVelocities: number[];
-  /** Variable-length (5, 6, or 7) target joint command in radians */
   targetJointPositions: number[];
-  /** End-effector world position (meters) */
   eePosition: Vec3;
-  /** End-effector world quaternion */
   eeQuaternion: Quat;
-  /** End-effector Euler orientation [roll, pitch, yaw] in radians */
   eeEuler: Vec3;
-  /** Delta end-effector action [dx, dy, dz, droll, dpitch, dyaw, gripperCmd] for OpenVLA/Octo */
   deltaEeAction: [number, number, number, number, number, number, number];
-  /** Gripper command [0=open, 1=closed] */
   gripperCommand: number;
-  /** Measured gripper closure [0=open, 1=closed] */
   gripperState: number;
-  /** 16-DOF dexterous hand joint vector (radians) */
   handJoints: number[];
   isGrasping: boolean;
   graspedObjectId: string | null;
@@ -100,6 +91,11 @@ export interface ObjectTelemetry {
   inTargetZone: boolean;
 }
 
+export interface ArticulatedStateTelemetry {
+  drawerOpen: number; // 0 = closed, 1 = fully open
+  buttonPressed: boolean;
+}
+
 export interface TelemetryFrame {
   stepIndex: number;
   timestampMs: number;
@@ -110,12 +106,11 @@ export interface TelemetryFrame {
   languageInstruction: string;
   reward: number;
   taskSuccess: boolean;
+  articulated?: ArticulatedStateTelemetry;
   arms: ArmTelemetry[];
   objects: ObjectTelemetry[];
   recognizedDigits: { left: number | null; right: number | null };
-  /** Fixed third-person exterior camera frame path */
   imageExteriorRef?: string;
-  /** Wrist-mounted eye-in-hand camera frame path */
   imageWristRef?: string;
 }
 
@@ -134,6 +129,7 @@ export interface EpisodeMetadata {
   durationSec: number;
   taskSuccess: boolean;
   finalReward: number;
+  smoothnessScore: number; // 0-100 trajectory quality score (inverse jerk)
   createdAtIso: string;
   includeImages: boolean;
   includeWristImage: boolean;
@@ -148,6 +144,5 @@ export interface EpisodeMetadata {
 export interface RecordedEpisode {
   meta: EpisodeMetadata;
   frames: TelemetryFrame[];
-  /** Captured JPEG bytes keyed by relative path (both exterior and wrist camera) */
   images: Map<string, Uint8Array>;
 }

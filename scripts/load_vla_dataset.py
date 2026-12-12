@@ -31,18 +31,24 @@ from typing import Any
 import numpy as np
 
 
-def load_lerobot_zip_episode(zip_path: str | Path) -> dict[str, Any]:
-    """Load a full multi-modal VLA episode bundle directly into memory."""
+def load_lerobot_zip_episode(zip_path: str | Path, episode_idx: int = 0) -> dict[str, Any]:
+    """Load an episode from a single- or multi-episode LeRobot v2.1 ZIP bundle."""
     path = Path(zip_path)
     with zipfile.ZipFile(path, "r") as zf:
         info = json.loads(zf.read("meta/info.json").decode("utf-8"))
-        task_line = zf.read("meta/tasks.jsonl").decode("utf-8").strip().splitlines()[0]
-        task_instruction = json.loads(task_line)["task"]
+        ep_lines = [json.loads(l) for l in zf.read("meta/episodes.jsonl").decode("utf-8").splitlines() if l.strip()]
+        ep_meta = ep_lines[min(episode_idx, len(ep_lines) - 1)]
+        ep_id = ep_meta["episode_id"]
+        task_instruction = ep_meta["tasks"][0] if ep_meta.get("tasks") else ""
 
-        npz_name = next(n for n in zf.namelist() if n.endswith(".npz"))
+        npz_name = f"data/chunk-000/{ep_id}.npz"
+        if npz_name not in zf.namelist():
+            npz_name = next(n for n in zf.namelist() if n.endswith(".npz"))
+
         with np.load(io.BytesIO(zf.read(npz_name)), allow_pickle=False) as arrays:
             out: dict[str, Any] = {
                 "info": info,
+                "episode_meta": ep_meta,
                 "language_instruction": task_instruction,
                 "observation.state": arrays["observation_state"],
                 "action": arrays["action"],
@@ -53,8 +59,14 @@ def load_lerobot_zip_episode(zip_path: str | Path) -> dict[str, Any]:
                 "timestamps_ms": arrays["timestamps_ms"],
             }
 
-        ext_names = sorted(n for n in zf.namelist() if "observation.images.exterior/" in n and n.endswith(".jpg"))
-        wrist_names = sorted(n for n in zf.namelist() if "observation.images.wrist/" in n and n.endswith(".jpg"))
+        ext_names = sorted(
+            n for n in zf.namelist()
+            if "observation.images.exterior/" in n and n.endswith(".jpg") and (ep_id in n or len(ep_lines) == 1)
+        )
+        wrist_names = sorted(
+            n for n in zf.namelist()
+            if "observation.images.wrist/" in n and n.endswith(".jpg") and (ep_id in n or len(ep_lines) == 1)
+        )
         out["images_exterior"] = [zf.read(n) for n in ext_names]
         out["images_wrist"] = [zf.read(n) for n in wrist_names]
         return out

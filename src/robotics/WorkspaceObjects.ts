@@ -18,7 +18,9 @@ export type PropShape =
   | 'gear'
   | 'shaft'
   | 'battery'
-  | 'pcb';
+  | 'pcb'
+  | 'capsule'
+  | 'trophy';
 
 export interface GraspableObject {
   id: string;
@@ -299,6 +301,49 @@ export class WorkspaceObjectManager {
       return { node: g, halfHeight: 0.008, graspRadius: 0.095 };
     }
 
+    if (shape === 'capsule') {
+      // Colorful arcade Gachapon blind-box prize capsule
+      const g = new THREE.Group();
+      const topHalf = new THREE.Mesh(
+        new THREE.SphereGeometry(0.038, 20, 14, 0, Math.PI * 2, 0, Math.PI / 2),
+        stdMat(color, 0.18, 0.12)
+      );
+      topHalf.castShadow = true;
+      const botHalf = new THREE.Mesh(
+        new THREE.SphereGeometry(0.038, 20, 14, 0, Math.PI * 2, Math.PI / 2, Math.PI / 2),
+        stdMat(0xf8fafc, 0.22, 0.08)
+      );
+      botHalf.castShadow = true;
+      const seam = new THREE.Mesh(
+        new THREE.TorusGeometry(0.0385, 0.003, 8, 24),
+        stdMat(0xfef08a, 0.3, 0.5)
+      );
+      seam.rotation.x = Math.PI / 2;
+      g.add(topHalf, botHalf, seam);
+      return { node: g, halfHeight: 0.038, graspRadius: 0.095 };
+    }
+
+    if (shape === 'trophy') {
+      // High-value Golden Star Prize for Claw Arcade
+      const g = new THREE.Group();
+      const gold = new THREE.MeshStandardMaterial({
+        color: 0xfacc15,
+        emissive: 0xd97706,
+        emissiveIntensity: 0.25,
+        metalness: 0.85,
+        roughness: 0.2,
+      });
+      const base = new THREE.Mesh(new THREE.CylinderGeometry(0.026, 0.03, 0.018, 18), stdMat(0x1e293b, 0.4, 0.5));
+      base.position.y = -0.025;
+      const cup = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.014, 0.052, 18), gold);
+      cup.position.y = 0.01;
+      cup.castShadow = true;
+      const orb = new THREE.Mesh(new THREE.OctahedronGeometry(0.02, 0), gold);
+      orb.position.y = 0.048;
+      g.add(base, cup, orb);
+      return { node: g, halfHeight: 0.035, graspRadius: 0.1 };
+    }
+
     if (shape === 'bar') {
       const bar = new THREE.Mesh(
         new THREE.BoxGeometry(0.44, 0.044, 0.044),
@@ -498,6 +543,22 @@ export class WorkspaceObjectManager {
       obj.graspedBy = null;
       obj.graspedBySecond = null;
       obj.inTargetZone = false;
+    }
+  }
+
+  /**
+   * Domain Randomization for VLA data collection: perturbs non-bimanual object positions
+   * and yaw rotations inside a collision-safe tabletop radius so policies generalize.
+   */
+  public randomizeLayout(jitterXY = 0.065): void {
+    this.resetObjects();
+    for (const obj of this.objects) {
+      if (obj.requiresBimanual) continue;
+      const dx = (Math.random() * 2 - 1) * jitterXY;
+      const dz = (Math.random() * 2 - 1) * jitterXY;
+      obj.mesh.position.x = Math.max(-0.48, Math.min(0.18, obj.initialPos.x + dx));
+      obj.mesh.position.z = Math.max(0.1, Math.min(0.46, obj.initialPos.z + dz));
+      obj.mesh.rotation.y = obj.initialRot.y + (Math.random() * 2 - 1) * 0.85;
     }
   }
 

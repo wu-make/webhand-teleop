@@ -9,6 +9,7 @@ export interface SceneMeta {
   embodimentPrefix: string;
   tip: Record<Language, string>;
   vlaReady: boolean;
+  defaultPip: boolean;
 }
 
 export const SCENES: SceneMeta[] = [
@@ -17,27 +18,28 @@ export const SCENES: SceneMeta[] = [
     name: { zh: '厨房桌面操作 (VLA)', en: 'Kitchen Tabletop (VLA)' },
     shortName: { zh: '厨房 VLA', en: 'Kitchen' },
     description: {
-      zh: '自然光木纹厨房操作台：包含胡萝卜、番茄、青椒、马克杯、不锈钢勺、砧板与陶瓷碗，支持大前伸倾斜抓取与双视角 VLA 数据采集。',
-      en: 'Daylight kitchen countertop with carrot, tomato, green pepper, ceramic mug, metal spoon, cutting board, and target bowl for realistic VLA data collection.',
+      zh: '自然光木纹厨房操作台：包含胡萝卜、番茄、青椒、马克杯、不锈钢勺、陶瓷碗，以及可拉开抽屉和按压式电源开关（铰链交互物体）。',
+      en: 'Daylight kitchen countertop with vegetables, mug, spoon, bowl, plus an articulated pull-out drawer and tactile power button.',
     },
     defaultInstruction: {
-      zh: 'pick up the carrot from the cutting board and place it into the white ceramic bowl',
-      en: 'pick up the carrot from the cutting board and place it into the white ceramic bowl',
+      zh: 'pick up the carrot from the cutting board, place it in the white bowl, and press the kitchen button',
+      en: 'pick up the carrot from the cutting board, place it in the white bowl, and press the kitchen button',
     },
     embodimentPrefix: 'kitchen_gripper',
     tip: {
-      zh: '真实厨房 VLA 场景 · 自适应倾斜抓取增大前伸距离 · 支持外相机+腕部相机双视角录制',
-      en: 'Kitchen VLA bench · Adaptive tilted grasping extends forward reach · Dual Exterior + Wrist RGB capture',
+      zh: '厨房 VLA · 抓右后方银色拉手可拉开抽屉，轻按顶部圆钮切换电源 · 支持域随机化与双视角录制',
+      en: 'Kitchen VLA · Pull silver handle to slide drawer open, tap top button to toggle power · Dual RGB + Randomize',
     },
     vlaReady: true,
+    defaultPip: true,
   },
   {
     id: 'office-vla',
     name: { zh: '办公桌面整理 (VLA)', en: 'Office Desk Tidy (VLA)' },
     shortName: { zh: '办公室 VLA', en: 'Office' },
     description: {
-      zh: '明亮实木办公桌：包含笔记本电脑、咖啡杯与软木杯垫、无线鼠标、签字笔、笔记本与桌面收纳盒，模拟日常桌面整理 VLA 任务。',
-      en: 'Bright office desk with laptop, coffee mug, cork coaster, wireless mouse, pen, notebook, and desk organizer tray.',
+      zh: '明亮实木办公桌：包含笔记本电脑、咖啡杯与软木杯垫、无线鼠标、签字笔、笔记本与收纳盒。',
+      en: 'Bright office desk with laptop, coffee mug, cork coaster, wireless mouse, pen, notebook, and organizer tray.',
     },
     defaultInstruction: {
       zh: 'pick up the ceramic coffee mug and place it neatly onto the cork coaster',
@@ -45,18 +47,19 @@ export const SCENES: SceneMeta[] = [
     },
     embodimentPrefix: 'office_gripper',
     tip: {
-      zh: '办公整理 VLA 场景 · 可切换 5/6/7 自由度与倾斜角度抓取杯子、鼠标、笔和笔记本',
-      en: 'Office VLA desk · Switch 5/6/7-DOF and grasp tilt to tidy mug, mouse, pen, and notebook',
+      zh: '办公整理 VLA · 支持 5/6/7-DOF 自由切换、倾斜抓取与左下角腕部手眼相机辅助对准',
+      en: 'Office VLA · Switch 5/6/7-DOF, tilted grasping, and live Wrist Cam PiP alignment',
     },
     vlaReady: true,
+    defaultPip: true,
   },
   {
     id: 'factory-vla',
     name: { zh: '工业产线装配 (VLA)', en: 'Factory Assembly (VLA)' },
     shortName: { zh: '工厂产线 VLA', en: 'Factory' },
     description: {
-      zh: '工业不锈钢装配工位：带传送带、金属齿轮、精密轴销、电池模组、PCB 板与 CNC 装配治具，面向工业抓取分拣 VLA 数据采集。',
-      en: 'Industrial assembly bench with conveyor belt, steel gear, brass shaft, battery pack, PCB module, and CNC aluminum fixture.',
+      zh: '工业不锈钢装配工位：传送带、10 齿钢齿轮、黄铜轴销、电池模组、PCB 板与 CNC 装配治具。',
+      en: 'Industrial assembly bench with conveyor, 10-tooth steel gear, brass shaft, battery pack, PCB, and CNC fixture.',
     },
     defaultInstruction: {
       zh: 'pick up the machined steel gear from the conveyor and place it on the aluminum assembly fixture',
@@ -64,18 +67,19 @@ export const SCENES: SceneMeta[] = [
     },
     embodimentPrefix: 'factory_gripper',
     tip: {
-      zh: '工业产线 VLA 场景 · 从传送带抓取齿轮/PCB/电池模组并精准放置到 CNC 装配治具',
-      en: 'Factory VLA cell · Pick gears, PCB, or battery modules from conveyor to CNC assembly fixture',
+      zh: '工业产线 VLA · 从传送带抓取齿轮/PCB/电池模组至 CNC 治具 · 可一键随机化来料位置',
+      en: 'Factory VLA · Pick gears, PCB, or battery modules to CNC fixture · Click Randomize for new poses',
     },
     vlaReady: true,
+    defaultPip: true,
   },
   {
     id: 'dexterous-hand',
     name: { zh: '五指灵巧手操作', en: '5-Finger Dexterous Hand' },
     shortName: { zh: '五指灵巧手', en: 'Dexterous' },
     description: {
-      zh: '16 自由度五指仿生灵巧手实时映射 21 个手部关键点，支持单指屈伸、握拳包络抓取番茄、马克杯与工件。',
-      en: '16-DOF 5-finger articulated robotic hand retargeted from 21 hand landmarks in real time for multi-finger wrap grasping.',
+      zh: '16 自由度五指仿生灵巧手实时映射 21 个手部关键点，支持单指屈伸与包络抓取。',
+      en: '16-DOF 5-finger articulated robotic hand retargeted from 21 hand landmarks in real time.',
     },
     defaultInstruction: {
       zh: 'grasp the tomato with the five-finger dexterous hand and place it in the ceramic bowl',
@@ -83,18 +87,19 @@ export const SCENES: SceneMeta[] = [
     },
     embodimentPrefix: 'dexterous_hand_16dof',
     tip: {
-      zh: '手势：伸展/弯曲任意手指实时同步 · 握拳包络抓取球体、蔬果与杯子',
-      en: 'Gesture: Curl individual fingers live · Close fist to wrap-grasp tomato, mug, and blocks',
+      zh: '五指灵巧手 · 伸展/弯曲任意手指实时同步 · 握拳包络抓取番茄、杯子与齿轮',
+      en: 'Dexterous Hand · Curl individual fingers live · Close fist to wrap-grasp tomato, mug, and gear',
     },
     vlaReady: true,
+    defaultPip: false,
   },
   {
     id: 'bimanual-coop',
     name: { zh: '双臂协同操作', en: 'Bimanual Dual-Arm' },
     shortName: { zh: '双臂协同', en: 'Bimanual' },
     description: {
-      zh: '自动识别左手与右手并独立映射至左/右双机械臂（均支持 5/6/7 自由度），支持双臂分拣与协同抬升长杆工件。',
-      en: 'Simultaneous Left/Right handedness detection mapped independently to dual 5/6/7-DOF arms for bimanual sorting and bar lifting.',
+      zh: '同时识别左右手并独立映射至左右双机械臂，支持双臂分拣与协同抬升长杆。',
+      en: 'Simultaneous Left/Right hand detection mapped independently to dual 5/6/7-DOF arms.',
     },
     defaultInstruction: {
       zh: 'coordinate left and right arms to lift the collaborative payload bar smoothly',
@@ -102,18 +107,59 @@ export const SCENES: SceneMeta[] = [
     },
     embodimentPrefix: 'dual_bimanual_gripper',
     tip: {
-      zh: '手势：同时伸出左右手分别控左/右臂 · 鼠标模式可切换左臂/右臂/双臂联动',
-      en: 'Gesture: Show both hands for independent L/R control · Mouse mode supports L/R/Sync',
+      zh: '双臂协同 · 同时伸出左右手分别控左/右臂 · 鼠标模式可切左臂/右臂/双臂联动',
+      en: 'Bimanual · Show both hands for L/R independent control · Mouse mode supports L/R/Sync',
     },
     vlaReady: true,
+    defaultPip: false,
+  },
+  {
+    id: 'claw-arcade',
+    name: { zh: '隔空夹娃娃盲盒机', en: 'Claw Machine Arcade' },
+    shortName: { zh: '夹娃娃机', en: 'Claw Arcade' },
+    description: {
+      zh: '60 秒限时盲盒抓取挑战：用隔空手势将扭蛋（+100分）与金星奖杯（+300分）投入粉色出货口，实时计算动作平滑度 S/A/B 评级！',
+      en: '60s arcade challenge: teleoperate the claw to drop Gachapon capsules (+100) and the Golden Trophy (+300) into the chute with live S/A/B smoothness grading.',
+    },
+    defaultInstruction: {
+      zh: 'grasp the golden trophy and blind-box capsules and drop them into the prize chute',
+      en: 'grasp the golden trophy and blind-box capsules and drop them into the prize chute',
+    },
+    embodimentPrefix: 'arcade_claw',
+    tip: {
+      zh: '60 秒夹娃娃挑战 · 扭蛋 +100 分，金星奖杯 +300 分 · 看左下角腕部相机对准更稳！',
+      en: '60s Claw Challenge · Capsule +100, Golden Trophy +300 · Use Wrist Cam PiP to line up drops!',
+    },
+    vlaReady: true,
+    defaultPip: true,
+  },
+  {
+    id: 'piano-stage',
+    name: { zh: '3D 隔空钢琴舞台', en: '3D Air-Piano Stage' },
+    shortName: { zh: '隔空弹钢琴', en: '3D Piano' },
+    description: {
+      zh: '双机械臂 8 键发光音乐舞台（C4–C5）：左右手下压敲击发光琴键实时合成复音钢琴旋律，支持点击下方琴键试音。',
+      en: 'Dual-arm 8-key glowing keyboard (C4–C5): strike keys in mid-air with WebAudio polyphonic synthesis.',
+    },
+    defaultInstruction: {
+      zh: 'play a rhythmic melody across the 8 glowing piano keys using dual robotic arms',
+      en: 'play a rhythmic melody across the 8 glowing piano keys using dual robotic arms',
+    },
+    embodimentPrefix: 'dual_piano_arms',
+    tip: {
+      zh: '3D 隔空弹钢琴 · 点击界面任意键开启音频 · 双手移动并下压即可敲击发光琴键演奏',
+      en: '3D Air-Piano · Click any key button to unlock WebAudio · Lower hands onto keys to play live notes',
+    },
+    vlaReady: false,
+    defaultPip: false,
   },
   {
     id: 'gesture-dance',
     name: { zh: '手势律动起舞', en: 'Gesture Choreography' },
     shortName: { zh: '机械臂跳舞', en: 'Dance' },
     description: {
-      zh: '双臂舞台模式：手掌挥动速度、高度、张开度与旋转实时驱动机械臂律动轨迹、霓虹尾迹与节拍伴奏。',
-      en: 'Dual-arm expressive stage mode: palm waves, height, openness, and roll drive choreography, glowing trails, and optional beat.',
+      zh: '双臂霓虹光轨律动表演，可开启内置节拍伴奏。',
+      en: 'Dual-arm expressive light-trail choreography with optional synth beat.',
     },
     defaultInstruction: {
       zh: 'perform synchronized dual-arm rhythmic choreography following human hand waves',
@@ -121,18 +167,19 @@ export const SCENES: SceneMeta[] = [
     },
     embodimentPrefix: 'dual_choreography',
     tip: {
-      zh: '手势：挥动双手绘制光轨 · 张开/握拳调制律动 · 可开启节拍伴奏',
-      en: 'Gesture: Wave hands to paint light trails · Open/close palm for rhythm · Optional beat',
+      zh: '律动起舞 · 挥动双手绘制光轨 · 可开启下方节拍伴奏与右上角「录屏」分享短视频',
+      en: 'Choreography · Wave hands to paint neon trails · Toggle Synth Beat or click Record Video',
     },
     vlaReady: false,
+    defaultPip: false,
   },
   {
     id: 'digit-studio',
     name: { zh: '摆数字 & 空中写字', en: 'Digit Pose & Air-Write' },
     shortName: { zh: '摆数字 0-9', en: 'Digits 0-9' },
     description: {
-      zh: '实时识别 0–9 手势数字：左臂五指灵巧手摆出数字手势，右臂画笔采用抬笔/落笔多笔画机制在光板上精准书写标准数字。',
-      en: 'Real-time 0–9 digit gesture recognition: left dexterous hand mirrors finger pose while right pen-arm writes clean multi-stroke numerals with pen-up lifting.',
+      zh: '0–9 手势数字识别：左臂灵巧手同步摆出数字，右臂画笔采用抬笔/落笔多笔画精准书写。',
+      en: '0–9 digit recognition: left dexterous hand poses finger count while right pen-arm writes clean multi-stroke numerals.',
     },
     defaultInstruction: {
       zh: 'mirror human hand digit pose and write the recognized numeric digit 0-9 on the board',
@@ -140,18 +187,18 @@ export const SCENES: SceneMeta[] = [
     },
     embodimentPrefix: 'dual_dexterous_pen',
     tip: {
-      zh: '手势：比出 0-9 自动摆姿并精准书写标准数字 · 点击下方 0-9 按钮即时切换演示',
-      en: 'Gesture: Show digits 0–9 to mirror pose and draw clean numerals · Click 0–9 buttons below',
+      zh: '摆数字 0-9 · 比出数字自动同步摆姿并多笔画书写 · 点击下方 0-9 按钮即时切换演示',
+      en: 'Digits 0–9 · Show hand digits to mirror pose and draw clean numerals · Click 0–9 buttons below',
     },
     vlaReady: false,
+    defaultPip: false,
   },
 ];
 
 export const TEXT = {
-  appTitle: { zh: 'WebHand-Teleop', en: 'WebHand-Teleop' },
   appSubtitle: {
-    zh: '多自由度 3D 机械臂隔空遥操作与真实场景 VLA 数据采集平台',
-    en: 'Multi-DOF 3D Hand-Gesture Teleoperation & Embodied VLA Dataset Studio',
+    zh: '5/6/7-DOF 3D 机械臂隔空遥操作 · VLA 双视角采数 · WebSocket 硬件桥接',
+    en: '5/6/7-DOF Hand-Gesture Teleop · Dual-Cam VLA Studio · WebSocket Sim/ROS Bridge',
   },
   controlMode: { zh: '控制模式与机械臂配置', en: 'Control & Robot Config' },
   modeWebcam: { zh: '摄像头手势', en: 'Webcam Hand' },
@@ -164,25 +211,35 @@ export const TEXT = {
   pitchSlider: { zh: '末端俯仰角 (90°平抓~180°顶抓)', en: 'Tool Pitch (90° Side ~ 180° Top)' },
   startCamera: { zh: '开启摄像头', en: 'Start Camera' },
   stopCamera: { zh: '关闭摄像头', en: 'Stop Camera' },
-  recenter: { zh: '居中校准', en: 'Recenter' },
-  resetScene: { zh: '重置场景', en: 'Reset Scene' },
+  recenter: { zh: '居中 (R)', en: 'Center (R)' },
+  clutch: { zh: '离合锁定 (Shift)', en: 'Clutch (Shift)' },
+  resetScene: { zh: '重置', en: 'Reset' },
+  randomize: { zh: '域随机化', en: 'Randomize' },
+  wristPip: { zh: '腕部视角', en: 'Wrist PiP' },
+  recordVideo: { zh: '录屏', en: 'Video' },
+  stopVideo: { zh: '停止录屏', en: 'Stop Vid' },
   mirrorCam: { zh: '镜像画面', en: 'Mirror Feed' },
   smoothing: { zh: '平滑滤波 (One-Euro)', en: 'One-Euro Filter' },
   sensitivity: { zh: '工作空间灵敏度', en: 'Workspace Gain' },
-  vlaRecording: { zh: 'VLA 数据采集与导出', en: 'VLA Data Recording & Export' },
+  vlaRecording: { zh: 'VLA 批量采数与回放', en: 'VLA Dataset Queue & Replay' },
   taskInstruction: { zh: '任务语言指令 (Language Prompt)', en: 'Task Instruction (VLA Prompt)' },
   sampleRate: { zh: '采样频率 (Hz)', en: 'Sampling Rate (Hz)' },
-  exportFormat: { zh: '导出格式', en: 'Export Format' },
+  exportFormat: { zh: '单条格式', en: 'Single Format' },
   saveLocation: { zh: '保存目录', en: 'Save Location' },
-  pickFolder: { zh: '选择本地文件夹', en: 'Choose Local Folder' },
-  folderDefault: { zh: '浏览器默认下载 (可自定义)', en: 'Browser Download (Click to pick)' },
-  includeRgb: { zh: '双视角 RGB 录制 (固定外相机 + 腕部手眼相机)', en: 'Dual-View RGB Capture (Fixed Exterior + Wrist Cam)' },
-  startRec: { zh: '开始录制 Episode', en: 'Start Recording' },
-  stopRec: { zh: '停止录制', en: 'Stop Recording' },
-  exportEpisode: { zh: '保存数据文件', en: 'Save Episode' },
+  pickFolder: { zh: '选择本地文件夹', en: 'Choose Folder' },
+  folderDefault: { zh: '浏览器默认下载', en: 'Browser Download' },
+  includeRgb: { zh: '双视角 RGB (固定外相机 + 腕部相机)', en: 'Dual-View RGB (Exterior + Wrist Cam)' },
+  autoRandomize: { zh: '每次开始新 Episode 自动域随机化', en: 'Auto Domain-Randomize per Episode' },
+  startRec: { zh: '录制新 Episode', en: 'Record Episode' },
+  stopRec: { zh: '停止并入队', en: 'Stop & Queue' },
+  exportSingle: { zh: '导出最新', en: 'Save Latest' },
+  exportBatch: { zh: '打包整套数据集', en: 'Export All' },
+  wsBridgeTitle: { zh: 'WebSocket 实时桥接 (MuJoCo/ROS2)', en: 'WebSocket Bridge (MuJoCo/ROS2)' },
+  wsConnect: { zh: '连接', en: 'Connect' },
+  wsDisconnect: { zh: '断开', en: 'Disconnect' },
   telemetry: { zh: '实时运动学遥测', en: 'Live Kinematics Telemetry' },
   viewFront: { zh: '正面', en: 'Front' },
-  viewTop: { zh: '俯视', en: 'Overhead' },
+  viewTop: { zh: '俯视', en: 'Top' },
   viewIso: { zh: '等轴', en: 'Iso' },
   viewSide: { zh: '侧面', en: 'Side' },
   beatAudio: { zh: '节拍伴奏', en: 'Synth Beat' },
