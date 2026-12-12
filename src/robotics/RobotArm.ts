@@ -3,9 +3,8 @@ import {
   DEFAULT_ARM_CONFIG,
   solveArmIK,
   type ArmKinematicsConfig,
-  type JointVector6,
 } from '../core/kinematics';
-import type { ArmTelemetry, FingerAngles, HandSide, Vec3 } from '../types';
+import type { ArmDOF, ArmTelemetry, FingerAngles, HandSide, Vec3 } from '../types';
 import { clamp, lerp } from '../core/filters';
 import { ParallelGripper } from './ParallelGripper';
 import { DexterousHand } from './DexterousHand';
@@ -14,6 +13,7 @@ export type EndEffectorKind = 'gripper' | 'dexterous' | 'pen';
 
 export interface RobotArmOptions {
   id: 'main' | 'left' | 'right';
+  dof?: ArmDOF;
   config?: Partial<ArmKinematicsConfig>;
   endEffector?: EndEffectorKind;
   handSide?: HandSide;
@@ -21,20 +21,19 @@ export interface RobotArmOptions {
 }
 
 /**
- * High-detail procedural 6-DOF articulated robot arm with swappable end-effectors
- * (parallel gripper, 16-DOF 5-finger dexterous hand, or glowing 3D stylus pen).
+ * High-detail procedural 5 / 6 / 7-DOF articulated robot arm with:
+ * - True 7-DOF Franka/Kinova-style redundant upper-arm swivel joint (J3)
+ * - Swappable end-effectors (parallel gripper, 16-DOF 5-finger dexterous hand, glowing pen)
+ * - Integrated virtual Wrist-Mounted Eye-in-Hand RGB camera for dual-view VLA training data
  */
 export class RobotArm {
   public readonly id: 'main' | 'left' | 'right';
   public readonly config: ArmKinematicsConfig;
   public readonly root = new THREE.Group();
+  public readonly wristCamera: THREE.PerspectiveCamera;
 
-  private j1Group = new THREE.Group();
-  private j2Group = new THREE.Group();
-  private j3Group = new THREE.Group();
-  private j4Group = new THREE.Group();
-  private j5Group = new THREE.Group();
-  private j6Group = new THREE.Group();
+  private jointNodes: THREE.Group[] = [];
+  private jointAxes: Array<'x' | 'y'> = [];
   private toolMount = new THREE.Group();
   private tcpMarker = new THREE.Object3D();
 
@@ -44,29 +43,39 @@ export class RobotArm {
   private endEffectorKind: EndEffectorKind;
   private accentColor: number;
 
-  private currentJoints: JointVector6 = [0, 0.45, 1.35, 1.34, 0, 0];
-  private targetJoints: JointVector6 = [0, 0.45, 1.35, 1.34, 0, 0];
-  private jointVelocities: JointVector6 = [0, 0, 0, 0, 0, 0];
+  private currentJoints: number[] = [];
+  private targetJoints: number[] = [];
+  private jointVelocities: number[] = [];
   private gripperCommand = 0;
   private gripperState = 0;
   private isGrasping = false;
   private graspedObjectId: string | null = null;
 
+  private prevTcpPos = new THREE.Vector3();
+  private prevTcpEuler = new THREE.Euler();
+  private hasPrevTcp = false;
+  private lastDeltaAction: [number, number, number, number, number, number, number] = [
+    0, 0, 0, 0, 0, 0, 0,
+  ];
+
   private readonly tmpPos = new THREE.Vector3();
   private readonly tmpQuat = new THREE.Quaternion();
+  private readonly tmpEuler = new THREE.Euler();
 
   constructor(options: RobotArmOptions) {
     this.id = options.id;
     this.accentColor = options.accentColor ?? 0x38bdf8;
     this.endEffectorKind = options.endEffector ?? 'gripper';
+    const dof = options.dof ?? options.config?.dof ?? 6;
+
     this.config = {
       ...DEFAULT_ARM_CONFIG,
       ...options.config,
+      dof,
       basePosition: {
         ...DEFAULT_ARM_CONFIG.basePosition,
         ...(options.config?.basePosition ?? {}),
       },
-      jointLimits: options.config?.jointLimits ?? DEFAULT_ARM_CONFIG.jointLimits,
     };
 
     this.root.position.set(
@@ -76,17 +85,36 @@ export class RobotArm {
     );
     this.root.rotation.y = this.config.baseYaw;
 
+    // Wrist-mounted eye-in-hand camera looking down the tool (+Y) axis
+    this.wristCamera = new THREE.PerspectiveCamera(68, 320 / 180, 0.03, 12);
+    this.wristCamera.position.set(0, 0.015, 0.055);
+    this.wristCamera.rotation.set(Math.PI * 0.5 - 0.12, 0, Math.PI);
+
+    this.initJointArrays(dof);
     this.buildGeometry();
     this.setEndEffector(this.endEffectorKind, options.handSide ?? 'right');
     this.applyJointTransforms();
   }
 
+  private initJointArrays(dof: ArmDOF): void {
+    const initPose =
+      dof === 5
+        ? [0, 0.42, 1.32, 1.32, 0]
+        : dof === 6
+          ? [0, 0.42, 1.32, 1.32, 0, 0]
+          : [0, 0.42, 0, 1.32, 0, 1.32, 0];
+    this.currentJoints = [...initPose];
+    this.targetJoints = [...initPose];
+    this.jointVelocities = new Array<number>(dof).fill(0);
+  }
+
   private buildGeometry(): void {
-    const { baseHeight: L0, upperArmLength: L1, forearmLength: L2, wristLength: L3 } = this.config;
+    const { dof, baseHeight: L0, upperArmLength: L1, forearmLength: L2, wristLength: L3 } =
+      this.config;
 
     const ceramicWhite = new THREE.MeshStandardMaterial({
-      color: 0xe6ebf2,
-      metalness: 0.25,
+      color: 0xf1f5f9,
+      metalness: 0.22,
       roughness: 0.3,
     });
     const darkAnodized = new THREE.MeshStandardMaterial({
@@ -107,128 +135,312 @@ export class RobotArm {
       roughness: 0.25,
     });
 
+    this.jointNodes = [];
+    this.jointAxes = [];
+
     // Fixed pedestal mount
-    const basePlate = new THREE.Mesh(new THREE.CylinderGeometry(0.115, 0.13, 0.032, 32), darkAnodized);
-    basePlate.position.y = 0.016;
+    const basePlate = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.11, 0.128, 0.034, 28),
+      darkAnodized
+    );
+    basePlate.position.y = 0.017;
     basePlate.castShadow = true;
     basePlate.receiveShadow = true;
     this.root.add(basePlate);
 
-    const baseAccentRing = new THREE.Mesh(new THREE.TorusGeometry(0.105, 0.0045, 12, 32), accentMat);
-    baseAccentRing.rotation.x = Math.PI / 2;
-    baseAccentRing.position.y = 0.034;
-    this.root.add(baseAccentRing);
+    const baseRing = new THREE.Mesh(new THREE.TorusGeometry(0.102, 0.0045, 10, 28), accentMat);
+    baseRing.rotation.x = Math.PI / 2;
+    baseRing.position.y = 0.036;
+    this.root.add(baseRing);
 
-    // J1: Turret (rotates around +Y)
-    this.root.add(this.j1Group);
-    const turret = new THREE.Mesh(new THREE.CylinderGeometry(0.072, 0.088, L0 - 0.03, 28), ceramicWhite);
-    turret.position.y = 0.03 + (L0 - 0.03) * 0.5;
+    // J1: Base Yaw (Y)
+    const j1 = new THREE.Group();
+    this.root.add(j1);
+    const turret = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.07, 0.086, L0 - 0.032, 24),
+      ceramicWhite
+    );
+    turret.position.y = 0.032 + (L0 - 0.032) * 0.5;
     turret.castShadow = true;
-    this.j1Group.add(turret);
+    j1.add(turret);
 
-    // J2: Shoulder joint (at y = L0, rotates around +X)
-    this.j2Group.position.set(0, L0, 0);
-    this.j1Group.add(this.j2Group);
+    // J2: Shoulder Pitch (X)
+    const j2 = new THREE.Group();
+    j2.position.set(0, L0, 0);
+    j1.add(j2);
 
-    const shoulderDrum = new THREE.Mesh(new THREE.CylinderGeometry(0.064, 0.064, 0.145, 24), darkAnodized);
+    const shoulderDrum = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.062, 0.062, 0.142, 22),
+      darkAnodized
+    );
     shoulderDrum.rotation.z = Math.PI / 2;
     shoulderDrum.castShadow = true;
-    this.j2Group.add(shoulderDrum);
+    j2.add(shoulderDrum);
 
-    const shoulderCapL = new THREE.Mesh(new THREE.TorusGeometry(0.052, 0.004, 10, 24), accentMat);
-    shoulderCapL.rotation.y = Math.PI / 2;
-    shoulderCapL.position.x = 0.073;
-    this.j2Group.add(shoulderCapL);
+    const sCapL = new THREE.Mesh(new THREE.TorusGeometry(0.05, 0.004, 10, 22), accentMat);
+    sCapL.rotation.y = Math.PI / 2;
+    sCapL.position.x = 0.072;
+    const sCapR = sCapL.clone();
+    sCapR.position.x = -0.072;
+    j2.add(sCapL, sCapR);
 
-    const shoulderCapR = shoulderCapL.clone();
-    shoulderCapR.position.x = -0.073;
-    this.j2Group.add(shoulderCapR);
+    if (dof === 7) {
+      // 7-DOF structure: lower half of upper arm -> J3 Redundant Swivel Ring (Y) -> upper half -> J4 Elbow (X)
+      const lowerUpper = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.048, 0.052, L1 * 0.46, 20),
+        ceramicWhite
+      );
+      lowerUpper.position.y = L1 * 0.25;
+      lowerUpper.castShadow = true;
+      j2.add(lowerUpper);
 
-    // Upper arm link (length L1 along +Y)
-    const upperLink = new THREE.Mesh(new THREE.CylinderGeometry(0.044, 0.052, L1 - 0.05, 24), ceramicWhite);
-    upperLink.position.y = L1 * 0.5;
-    upperLink.castShadow = true;
-    this.j2Group.add(upperLink);
+      // J3: Upper-Arm Redundant Swivel Roll (Y) at mid-upper-arm
+      const j3Swivel = new THREE.Group();
+      j3Swivel.position.set(0, L1 * 0.5, 0);
+      j2.add(j3Swivel);
 
-    // Side structural ribs on upper arm
-    const rib = new THREE.Mesh(new THREE.BoxGeometry(0.095, L1 * 0.55, 0.02), darkAnodized);
-    rib.position.set(0, L1 * 0.48, -0.025);
-    this.j2Group.add(rib);
+      const swivelCollar = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.051, 0.051, 0.044, 22),
+        darkAnodized
+      );
+      swivelCollar.castShadow = true;
+      j3Swivel.add(swivelCollar);
 
-    // J3: Elbow joint (at y = L1, rotates around +X)
-    this.j3Group.position.set(0, L1, 0);
-    this.j2Group.add(this.j3Group);
+      const swivelLed = new THREE.Mesh(new THREE.TorusGeometry(0.052, 0.004, 10, 22), accentMat);
+      swivelLed.rotation.x = Math.PI / 2;
+      j3Swivel.add(swivelLed);
 
-    const elbowDrum = new THREE.Mesh(new THREE.CylinderGeometry(0.052, 0.052, 0.125, 24), darkAnodized);
+      const upperHalf = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.044, 0.048, L1 * 0.46, 20),
+        ceramicWhite
+      );
+      upperHalf.position.y = L1 * 0.25;
+      upperHalf.castShadow = true;
+      j3Swivel.add(upperHalf);
+
+      // J4: Elbow Pitch (X)
+      const j4Elbow = new THREE.Group();
+      j4Elbow.position.set(0, L1 * 0.5, 0);
+      j3Swivel.add(j4Elbow);
+      this.addElbowAndForearmMesh(j4Elbow, L2, ceramicWhite, darkAnodized, brushedSteel, accentMat, true);
+
+      // J5: Forearm Roll (Y) at elbow+L2*0.55
+      const j5ForearmRoll = new THREE.Group();
+      j5ForearmRoll.position.set(0, L2 * 0.55, 0);
+      j4Elbow.add(j5ForearmRoll);
+
+      const fRollCollar = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.041, 0.041, 0.038, 20),
+        darkAnodized
+      );
+      j5ForearmRoll.add(fRollCollar);
+      const fRollLed = new THREE.Mesh(new THREE.TorusGeometry(0.042, 0.0032, 10, 20), accentMat);
+      fRollLed.rotation.x = Math.PI / 2;
+      j5ForearmRoll.add(fRollLed);
+
+      const forearmUpper = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.034, 0.039, L2 * 0.42, 20),
+        ceramicWhite
+      );
+      forearmUpper.position.y = L2 * 0.22;
+      forearmUpper.castShadow = true;
+      j5ForearmRoll.add(forearmUpper);
+
+      // J6: Wrist Pitch (X) at remaining L2*0.45
+      const j6WristPitch = new THREE.Group();
+      j6WristPitch.position.set(0, L2 * 0.45, 0);
+      j5ForearmRoll.add(j6WristPitch);
+
+      const wDrum = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.037, 0.037, 0.09, 18),
+        darkAnodized
+      );
+      wDrum.rotation.z = Math.PI / 2;
+      wDrum.castShadow = true;
+      j6WristPitch.add(wDrum);
+
+      const wNeck = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.027, 0.031, L3 * 0.65, 18),
+        ceramicWhite
+      );
+      wNeck.position.y = L3 * 0.34;
+      wNeck.castShadow = true;
+      j6WristPitch.add(wNeck);
+
+      // J7: Flange Roll (Y)
+      const j7Flange = new THREE.Group();
+      j7Flange.position.set(0, L3 * 0.72, 0);
+      j6WristPitch.add(j7Flange);
+
+      this.addFlangeAndCamera(j7Flange, L3 * 0.28, darkAnodized, brushedSteel, accentMat);
+
+      this.jointNodes = [j1, j2, j3Swivel, j4Elbow, j5ForearmRoll, j6WristPitch, j7Flange];
+      this.jointAxes = ['y', 'x', 'y', 'x', 'y', 'x', 'y'];
+    } else {
+      // 5-DOF and 6-DOF structure
+      const upperLink = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.043, 0.052, L1 - 0.05, 22),
+        ceramicWhite
+      );
+      upperLink.position.y = L1 * 0.5;
+      upperLink.castShadow = true;
+      j2.add(upperLink);
+
+      const rib = new THREE.Mesh(new THREE.BoxGeometry(0.092, L1 * 0.52, 0.018), darkAnodized);
+      rib.position.set(0, L1 * 0.48, -0.024);
+      j2.add(rib);
+
+      // J3: Elbow Pitch (X)
+      const j3 = new THREE.Group();
+      j3.position.set(0, L1, 0);
+      j2.add(j3);
+      this.addElbowAndForearmMesh(j3, L2, ceramicWhite, darkAnodized, brushedSteel, accentMat, false);
+
+      // J4: Wrist Pitch (X)
+      const j4 = new THREE.Group();
+      j4.position.set(0, L2, 0);
+      j3.add(j4);
+
+      const wristDrum = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.037, 0.037, 0.09, 18),
+        darkAnodized
+      );
+      wristDrum.rotation.z = Math.PI / 2;
+      wristDrum.castShadow = true;
+      j4.add(wristDrum);
+
+      const wristNeck = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.026, 0.031, L3 * 0.58, 18),
+        ceramicWhite
+      );
+      wristNeck.position.y = L3 * 0.29;
+      wristNeck.castShadow = true;
+      j4.add(wristNeck);
+
+      // J5: Wrist Roll (Y)
+      const j5 = new THREE.Group();
+      j5.position.set(0, L3 * 0.58, 0);
+      j4.add(j5);
+
+      if (dof === 5) {
+        this.addFlangeAndCamera(j5, L3 * 0.42, darkAnodized, brushedSteel, accentMat);
+        this.jointNodes = [j1, j2, j3, j4, j5];
+        this.jointAxes = ['y', 'x', 'x', 'x', 'y'];
+      } else {
+        const rollCollar = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.031, 0.031, L3 * 0.28, 18),
+          darkAnodized
+        );
+        rollCollar.position.y = L3 * 0.14;
+        j5.add(rollCollar);
+
+        const j6 = new THREE.Group();
+        j6.position.set(0, L3 * 0.3, 0);
+        j5.add(j6);
+
+        this.addFlangeAndCamera(j6, L3 * 0.12, darkAnodized, brushedSteel, accentMat);
+        this.jointNodes = [j1, j2, j3, j4, j5, j6];
+        this.jointAxes = ['y', 'x', 'x', 'x', 'y', 'x'];
+      }
+    }
+  }
+
+  private addElbowAndForearmMesh(
+    elbowGroup: THREE.Group,
+    L2: number,
+    ceramicWhite: THREE.Material,
+    darkAnodized: THREE.Material,
+    brushedSteel: THREE.Material,
+    accentMat: THREE.Material,
+    splitFor7Dof: boolean
+  ): void {
+    const elbowDrum = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.05, 0.05, 0.122, 20),
+      darkAnodized
+    );
     elbowDrum.rotation.z = Math.PI / 2;
     elbowDrum.castShadow = true;
-    this.j3Group.add(elbowDrum);
+    elbowGroup.add(elbowDrum);
 
-    const elbowRing = new THREE.Mesh(new THREE.TorusGeometry(0.042, 0.0035, 10, 24), accentMat);
+    const elbowRing = new THREE.Mesh(new THREE.TorusGeometry(0.04, 0.0035, 10, 20), accentMat);
     elbowRing.rotation.y = Math.PI / 2;
-    elbowRing.position.x = 0.063;
-    this.j3Group.add(elbowRing);
+    elbowRing.position.x = 0.062;
+    elbowGroup.add(elbowRing);
 
-    // Forearm link (length L2 along +Y)
-    const forearm = new THREE.Mesh(new THREE.CylinderGeometry(0.034, 0.043, L2 - 0.04, 24), ceramicWhite);
-    forearm.position.y = L2 * 0.5;
-    forearm.castShadow = true;
-    this.j3Group.add(forearm);
+    if (splitFor7Dof) {
+      const lowerForearm = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.039, 0.043, L2 * 0.5, 20),
+        ceramicWhite
+      );
+      lowerForearm.position.y = L2 * 0.27;
+      lowerForearm.castShadow = true;
+      elbowGroup.add(lowerForearm);
+    } else {
+      const forearm = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.034, 0.042, L2 - 0.04, 20),
+        ceramicWhite
+      );
+      forearm.position.y = L2 * 0.5;
+      forearm.castShadow = true;
+      elbowGroup.add(forearm);
 
-    const forearmSleeve = new THREE.Mesh(new THREE.CylinderGeometry(0.038, 0.038, 0.05, 20), brushedSteel);
-    forearmSleeve.position.y = L2 * 0.82;
-    this.j3Group.add(forearmSleeve);
+      const sleeve = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.038, 0.038, 0.046, 18),
+        brushedSteel
+      );
+      sleeve.position.y = L2 * 0.82;
+      elbowGroup.add(sleeve);
+    }
+  }
 
-    // J4: Wrist pitch (at y = L2, rotates around +X)
-    this.j4Group.position.set(0, L2, 0);
-    this.j3Group.add(this.j4Group);
+  private addFlangeAndCamera(
+    parent: THREE.Group,
+    height: number,
+    darkAnodized: THREE.Material,
+    brushedSteel: THREE.Material,
+    accentMat: THREE.Material
+  ): void {
+    const collar = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.031, 0.031, Math.max(0.014, height), 18),
+      darkAnodized
+    );
+    collar.position.y = height * 0.5;
+    parent.add(collar);
 
-    const wristDrum = new THREE.Mesh(new THREE.CylinderGeometry(0.038, 0.038, 0.092, 20), darkAnodized);
-    wristDrum.rotation.z = Math.PI / 2;
-    wristDrum.castShadow = true;
-    this.j4Group.add(wristDrum);
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(0.032, 0.003, 8, 20), accentMat);
+    ring.rotation.x = Math.PI / 2;
+    ring.position.y = height * 0.65;
+    parent.add(ring);
 
-    const wristNeck = new THREE.Mesh(new THREE.CylinderGeometry(0.027, 0.032, L3 * 0.58, 20), ceramicWhite);
-    wristNeck.position.y = L3 * 0.29;
-    wristNeck.castShadow = true;
-    this.j4Group.add(wristNeck);
+    const flange = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.034, 0.03, 0.014, 18),
+      brushedSteel
+    );
+    flange.position.y = height + 0.007;
+    parent.add(flange);
 
-    // J5: Wrist roll (rotates around +Y)
-    this.j5Group.position.set(0, L3 * 0.58, 0);
-    this.j4Group.add(this.j5Group);
+    // Physical mini wrist camera pod mounted on flange (+Z side)
+    const camBody = new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.02, 0.022), darkAnodized);
+    camBody.position.set(0, height + 0.012, 0.038);
+    parent.add(camBody);
+    const camLens = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.007, 0.007, 0.008, 12),
+      accentMat
+    );
+    camLens.position.set(0, height + 0.024, 0.042);
+    parent.add(camLens);
 
-    const rollCollar = new THREE.Mesh(new THREE.CylinderGeometry(0.031, 0.031, L3 * 0.32, 20), darkAnodized);
-    rollCollar.position.y = L3 * 0.16;
-    rollCollar.castShadow = true;
-    this.j5Group.add(rollCollar);
-
-    const rollAccent = new THREE.Mesh(new THREE.TorusGeometry(0.032, 0.003, 10, 24), accentMat);
-    rollAccent.rotation.x = Math.PI / 2;
-    rollAccent.position.y = L3 * 0.22;
-    this.j5Group.add(rollAccent);
-
-    // J6: Tool flange (at remaining wrist offset)
-    this.j6Group.position.set(0, L3 * 0.42, 0);
-    this.j5Group.add(this.j6Group);
-
-    const flange = new THREE.Mesh(new THREE.CylinderGeometry(0.034, 0.03, 0.014, 20), brushedSteel);
-    flange.position.y = 0.007;
-    this.j6Group.add(flange);
-
-    this.toolMount.position.set(0, 0.014, 0);
-    this.j6Group.add(this.toolMount);
+    this.toolMount.position.set(0, height + 0.014, 0);
+    parent.add(this.toolMount);
     this.toolMount.add(this.tcpMarker);
+    this.toolMount.add(this.wristCamera);
   }
 
   public setEndEffector(kind: EndEffectorKind, handSide: HandSide = 'right'): void {
     this.endEffectorKind = kind;
-    while (this.toolMount.children.length > 0) {
-      const child = this.toolMount.children[0];
-      if (child === this.tcpMarker) break;
-      this.toolMount.remove(child);
-    }
     this.toolMount.clear();
     this.toolMount.add(this.tcpMarker);
+    this.toolMount.add(this.wristCamera);
 
     this.gripper = null;
     this.dexterousHand = null;
@@ -243,7 +455,6 @@ export class RobotArm {
       this.toolMount.add(this.dexterousHand.group);
       this.tcpMarker.position.set(0, 0.125, 0.035);
     } else {
-      // Glowing laser/stylus pen end-effector for air-writing & choreography
       const bodyMat = new THREE.MeshStandardMaterial({
         color: 0x1e293b,
         metalness: 0.8,
@@ -277,21 +488,26 @@ export class RobotArm {
     worldTarget: Vec3,
     toolPitch: number,
     toolRoll: number,
-    toolYaw: number
+    toolTilt: number,
+    swivelOverride?: number
   ): void {
-    // Include tool TCP length directly in the arm's effective wristLength so
-    // the radial back-off stays exact at every base yaw angle q1.
     const tcpLen = this.tcpMarker.position.y;
-    const effectiveCfg =
-      tcpLen > 0
-        ? { ...this.config, wristLength: this.config.wristLength + tcpLen }
-        : this.config;
-    const sol = solveArmIK(worldTarget, toolPitch, toolRoll, toolYaw, effectiveCfg);
-    this.targetJoints = sol.joints;
-  }
+    // Dynamic 7-DOF null-space swivel smoothly steers elbow away from center for natural ergonomics
+    const dynamicSwivel =
+      swivelOverride !== undefined
+        ? swivelOverride
+        : this.config.dof === 7
+          ? clamp((worldTarget.x - this.config.basePosition.x) * 0.55, -0.45, 0.45)
+          : 0;
 
-  public setTargetJoints(joints: JointVector6): void {
-    this.targetJoints = [...joints] as JointVector6;
+    const effectiveCfg: ArmKinematicsConfig = {
+      ...this.config,
+      wristLength: this.config.wristLength + tcpLen,
+      swivelAngle: dynamicSwivel,
+    };
+
+    const sol = solveArmIK(worldTarget, toolPitch, toolRoll, toolTilt, effectiveCfg);
+    this.targetJoints = sol.joints;
   }
 
   public setGripperCommand(closure01: number): void {
@@ -315,15 +531,15 @@ export class RobotArm {
       this.penTipMat.color.setHex(colorHex);
       this.penTipMat.emissive.setHex(colorHex);
     }
-    this.penTipMat.emissiveIntensity = active ? 3.2 : 0.8;
+    this.penTipMat.emissiveIntensity = active ? 3.2 : 0.7;
   }
 
   public update(dt: number): void {
     const safeDt = Math.max(1e-4, Math.min(0.1, dt));
-    // Critically-damped high-bandwidth joint tracking (responsive yet smooth)
     const alpha = 1 - Math.exp(-26 * safeDt);
+    const n = this.currentJoints.length;
 
-    for (let i = 0; i < 6; i++) {
+    for (let i = 0; i < n; i++) {
       const prev = this.currentJoints[i];
       const next = lerp(prev, this.targetJoints[i], alpha);
       this.jointVelocities[i] = (next - prev) / safeDt;
@@ -336,16 +552,38 @@ export class RobotArm {
     }
 
     this.applyJointTransforms();
+
+    // Update delta end-effector action for OpenVLA / Octo training format
+    this.getTcpWorldPosition(this.tmpPos);
+    this.getTcpWorldQuaternion(this.tmpQuat);
+    this.tmpEuler.setFromQuaternion(this.tmpQuat, 'XYZ');
+
+    if (this.hasPrevTcp) {
+      this.lastDeltaAction = [
+        Number((this.tmpPos.x - this.prevTcpPos.x).toFixed(5)),
+        Number((this.tmpPos.y - this.prevTcpPos.y).toFixed(5)),
+        Number((this.tmpPos.z - this.prevTcpPos.z).toFixed(5)),
+        Number((this.tmpEuler.x - this.prevTcpEuler.x).toFixed(5)),
+        Number((this.tmpEuler.y - this.prevTcpEuler.y).toFixed(5)),
+        Number((this.tmpEuler.z - this.prevTcpEuler.z).toFixed(5)),
+        Number(this.gripperCommand.toFixed(4)),
+      ];
+    }
+    this.prevTcpPos.copy(this.tmpPos);
+    this.prevTcpEuler.copy(this.tmpEuler);
+    this.hasPrevTcp = true;
   }
 
   private applyJointTransforms(): void {
-    const [q1, q2, q3, q4, q5, q6] = this.currentJoints;
-    this.j1Group.rotation.y = q1;
-    this.j2Group.rotation.x = q2;
-    this.j3Group.rotation.x = q3;
-    this.j4Group.rotation.x = q4;
-    this.j5Group.rotation.y = q5;
-    this.j6Group.rotation.x = q6;
+    for (let i = 0; i < this.jointNodes.length; i++) {
+      const axis = this.jointAxes[i];
+      const q = this.currentJoints[i] ?? 0;
+      if (axis === 'y') {
+        this.jointNodes[i].rotation.y = q;
+      } else {
+        this.jointNodes[i].rotation.x = q;
+      }
+    }
   }
 
   public getTcpWorldPosition(out = new THREE.Vector3()): THREE.Vector3 {
@@ -368,12 +606,14 @@ export class RobotArm {
   public getTelemetry(): ArmTelemetry {
     this.getTcpWorldPosition(this.tmpPos);
     this.getTcpWorldQuaternion(this.tmpQuat);
+    this.tmpEuler.setFromQuaternion(this.tmpQuat, 'XYZ');
 
     return {
       id: this.id,
-      jointPositions: [...this.currentJoints] as JointVector6,
-      jointVelocities: [...this.jointVelocities] as JointVector6,
-      targetJointPositions: [...this.targetJoints] as JointVector6,
+      dof: this.config.dof,
+      jointPositions: this.currentJoints.map((v) => Number(v.toFixed(5))),
+      jointVelocities: this.jointVelocities.map((v) => Number(v.toFixed(5))),
+      targetJointPositions: this.targetJoints.map((v) => Number(v.toFixed(5))),
       eePosition: {
         x: Number(this.tmpPos.x.toFixed(5)),
         y: Number(this.tmpPos.y.toFixed(5)),
@@ -385,6 +625,14 @@ export class RobotArm {
         z: Number(this.tmpQuat.z.toFixed(5)),
         w: Number(this.tmpQuat.w.toFixed(5)),
       },
+      eeEuler: {
+        x: Number(this.tmpEuler.x.toFixed(5)),
+        y: Number(this.tmpEuler.y.toFixed(5)),
+        z: Number(this.tmpEuler.z.toFixed(5)),
+      },
+      deltaEeAction: [...this.lastDeltaAction] as [
+        number, number, number, number, number, number, number,
+      ],
       gripperCommand: Number(this.gripperCommand.toFixed(4)),
       gripperState: Number(this.getGripperClosure().toFixed(4)),
       handJoints: this.dexterousHand

@@ -1,20 +1,23 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import type {
+  ArmDOF,
   ArmTelemetry,
   ControlMode,
   FingerAngles,
+  GraspPitchMode,
   HandPoseState,
   HandSide,
   ObjectTelemetry,
   SceneId,
   Vec3,
 } from '../types';
+import { computeAdaptiveToolPitch } from '../core/kinematics';
 import { RobotArm } from '../robotics/RobotArm';
 import { WorkspaceObjectManager } from '../robotics/WorkspaceObjects';
 import {
   DIGIT_FINGER_PRESETS,
-  DIGIT_STROKES,
+  DIGIT_MULTI_STROKES,
   createNeutralFingers,
 } from '../core/gestureRecognition';
 import { clamp, lerp } from '../core/filters';
@@ -37,7 +40,7 @@ class TrailRibbon {
     const mat = new THREE.LineBasicMaterial({
       color,
       transparent: true,
-      opacity: 0.92,
+      opacity: 0.95,
     });
     this.line = new THREE.Line(this.geom, mat);
     this.line.frustumCulled = false;
@@ -48,7 +51,7 @@ class TrailRibbon {
       const lx = this.positions[(this.count - 1) * 3];
       const ly = this.positions[(this.count - 1) * 3 + 1];
       const lz = this.positions[(this.count - 1) * 3 + 2];
-      if (Math.hypot(p.x - lx, p.y - ly, p.z - lz) < 0.004) return;
+      if (Math.hypot(p.x - lx, p.y - ly, p.z - lz) < 0.003) return;
     }
 
     if (this.count < this.maxPoints) {
@@ -58,7 +61,6 @@ class TrailRibbon {
       this.positions[idx + 2] = p.z;
       this.count++;
     } else {
-      // Shift left by 3 floats
       this.positions.copyWithin(0, 3);
       const idx = (this.maxPoints - 1) * 3;
       this.positions[idx] = p.x;
@@ -83,7 +85,9 @@ class ProceduralBeatSynth {
   public setEnabled(on: boolean): void {
     this.enabled = on;
     if (on && !this.ctx) {
-      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       if (AudioCtx) this.ctx = new AudioCtx();
     }
     if (this.ctx && on && this.ctx.state === 'suspended') {
@@ -117,7 +121,6 @@ class ProceduralBeatSynth {
     gain.connect(this.ctx.destination);
 
     if (step === 0 || step === 2) {
-      // Warm soft kick
       osc.type = 'sine';
       osc.frequency.setValueAtTime(115, now);
       osc.frequency.exponentialRampToValueAtTime(42, now + 0.14);
@@ -126,7 +129,6 @@ class ProceduralBeatSynth {
       osc.start(now);
       osc.stop(now + 0.2);
     } else {
-      // Crisp synth pluck
       const notes = [261.63, 329.63, 392.0, 493.88];
       osc.type = 'triangle';
       osc.frequency.setValueAtTime(notes[step % notes.length] * (energy > 0.6 ? 1.5 : 1), now);
@@ -138,41 +140,62 @@ class ProceduralBeatSynth {
   }
 }
 
+interface DigitBoardHandle {
+  group: THREE.Group;
+  canvas: HTMLCanvasElement;
+  ctx: CanvasRenderingContext2D;
+  texture: THREE.CanvasTexture;
+}
+
 export class SceneManager {
   public readonly renderer: THREE.WebGLRenderer;
   public readonly scene: THREE.Scene;
   public readonly camera: THREE.PerspectiveCamera;
   public readonly controls: OrbitControls;
 
+  /** Canonical fixed third-person VLA observation camera (independent of user orbit) */
+  private readonly fixedExteriorCamera: THREE.PerspectiveCamera;
+
   private container: HTMLElement;
+  private envGroup = new THREE.Group();
   private sceneGroup = new THREE.Group();
+  private digitStrokeGroup = new THREE.Group();
   private arms: RobotArm[] = [];
   private objects = new WorkspaceObjectManager();
   private trails: TrailRibbon[] = [];
   private stageRing: THREE.Mesh | null = null;
   private stageSpotL: THREE.PointLight | null = null;
   private stageSpotR: THREE.PointLight | null = null;
-  private holoBoardGroup: THREE.Group | null = null;
+  private digitBoard: DigitBoardHandle | null = null;
   private beatSynth = new ProceduralBeatSynth();
 
-  // Target reticle indicators
+  private hemiLight!: THREE.HemisphereLight;
+  private keyLight!: THREE.DirectionalLight;
+  private rimLight!: THREE.DirectionalLight;
   private reticles: Record<string, THREE.Mesh> = {};
 
-  private currentSceneId: SceneId = 'gripper-pick';
+  private currentSceneId: SceneId = 'kitchen-vla';
+  private armDof: ArmDOF = 6;
+  private graspPitchMode: GraspPitchMode = 'auto';
+  private manualPitchRad = (135 * Math.PI) / 180;
   private simTime = 0;
 
-  // Digit studio state
+  // Multi-stroke Pen-Up / Pen-Down state machine for crisp 0–9 numerals
   private activeDigit = 5;
-  private digitTraceProgress = 0;
+  private digitAutoCycle = true;
+  private digitStrokeIndex = 0;
+  private digitPointProgress = 0;
+  private digitPenState: 'travel' | 'draw' | 'done' = 'travel';
+  private digitCurrentRibbon: TrailRibbon | null = null;
   private digitAirWriteMode = false;
-  private digitStrokeTrail: TrailRibbon | null = null;
+  private airWriteWasDrawing = false;
 
   // Mouse teleop virtual state
   public mouseArmMode: 'right' | 'left' | 'sync' = 'right';
-  private mousePos: Vec3 = { x: 0.0, y: 0.28, z: 0.18 };
+  private mousePos: Vec3 = { x: 0.0, y: 0.28, z: 0.24 };
   private mouseGrasp = false;
 
-  // Offscreen canvas for lightweight RGB observation capture
+  // Offscreen canvas for dual-camera JPEG VLA capture
   private captureCanvas: HTMLCanvasElement;
   private captureCtx: CanvasRenderingContext2D | null;
 
@@ -192,12 +215,11 @@ export class SceneManager {
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.12;
+    this.renderer.toneMappingExposure = 1.08;
     container.appendChild(this.renderer.domElement);
 
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(0x0b101b);
-    this.scene.fog = new THREE.FogExp2(0x0b101b, 0.24);
+    this.scene.background = new THREE.Color(0xdbe4ef);
 
     this.camera = new THREE.PerspectiveCamera(
       44,
@@ -205,14 +227,19 @@ export class SceneManager {
       0.05,
       25
     );
-    this.camera.position.set(0.0, 0.92, 1.38);
+    this.camera.position.set(0.0, 0.94, 1.44);
+
+    // Fixed third-person VLA camera (always records canonical bench view for training)
+    this.fixedExteriorCamera = new THREE.PerspectiveCamera(46, 320 / 180, 0.05, 20);
+    this.fixedExteriorCamera.position.set(0.0, 0.86, 1.32);
+    this.fixedExteriorCamera.lookAt(0, 0.16, 0.16);
 
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
     this.controls.enableDamping = true;
     this.controls.dampingFactor = 0.07;
-    this.controls.target.set(0, 0.26, 0.05);
+    this.controls.target.set(0, 0.24, 0.12);
     this.controls.minDistance = 0.55;
-    this.controls.maxDistance = 3.2;
+    this.controls.maxDistance = 3.4;
     this.controls.maxPolarAngle = Math.PI * 0.49;
 
     this.captureCanvas = document.createElement('canvas');
@@ -220,80 +247,229 @@ export class SceneManager {
     this.captureCanvas.height = 180;
     this.captureCtx = this.captureCanvas.getContext('2d');
 
-    this.setupStudioEnvironment();
+    this.setupLights();
+    this.scene.add(this.envGroup);
     this.scene.add(this.sceneGroup);
+    this.scene.add(this.digitStrokeGroup);
     this.scene.add(this.objects.group);
 
-    this.loadScene('gripper-pick');
+    this.loadScene('kitchen-vla');
     window.addEventListener('resize', this.handleResize);
   }
 
-  private setupStudioEnvironment(): void {
-    // Balanced studio 3-point lighting
-    const hemi = new THREE.HemisphereLight(0xdbeafe, 0x0f172a, 0.9);
-    this.scene.add(hemi);
+  private setupLights(): void {
+    this.hemiLight = new THREE.HemisphereLight(0xffffff, 0x475569, 1.05);
+    this.scene.add(this.hemiLight);
 
-    const keyLight = new THREE.DirectionalLight(0xffffff, 1.85);
-    keyLight.position.set(1.4, 2.4, 1.6);
-    keyLight.castShadow = true;
-    keyLight.shadow.mapSize.set(1024, 1024);
-    keyLight.shadow.camera.near = 0.5;
-    keyLight.shadow.camera.far = 7.0;
-    const d = 1.35;
-    keyLight.shadow.camera.left = -d;
-    keyLight.shadow.camera.right = d;
-    keyLight.shadow.camera.top = d;
-    keyLight.shadow.camera.bottom = -d;
-    keyLight.shadow.bias = -0.0005;
-    this.scene.add(keyLight);
+    this.keyLight = new THREE.DirectionalLight(0xfffaf0, 1.95);
+    this.keyLight.position.set(1.5, 2.6, 1.7);
+    this.keyLight.castShadow = true;
+    this.keyLight.shadow.mapSize.set(1024, 1024);
+    this.keyLight.shadow.camera.near = 0.5;
+    this.keyLight.shadow.camera.far = 7.5;
+    const d = 1.45;
+    this.keyLight.shadow.camera.left = -d;
+    this.keyLight.shadow.camera.right = d;
+    this.keyLight.shadow.camera.top = d;
+    this.keyLight.shadow.camera.bottom = -d;
+    this.keyLight.shadow.bias = -0.0005;
+    this.scene.add(this.keyLight);
 
-    const rimLight = new THREE.DirectionalLight(0x38bdf8, 0.75);
-    rimLight.position.set(-1.6, 1.3, -1.4);
-    this.scene.add(rimLight);
+    this.rimLight = new THREE.DirectionalLight(0x93c5fd, 0.65);
+    this.rimLight.position.set(-1.6, 1.4, -1.4);
+    this.scene.add(this.rimLight);
+  }
 
-    // Sleek laboratory optical workbench surface
-    const benchMat = new THREE.MeshStandardMaterial({
-      color: 0x131b2c,
-      metalness: 0.28,
-      roughness: 0.62,
-    });
-    const bench = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.06, 1.35), benchMat);
-    bench.position.set(0, -0.03, 0.02);
-    bench.receiveShadow = true;
-    this.scene.add(bench);
+  private buildEnvironmentForScene(id: SceneId): void {
+    this.envGroup.clear();
 
-    // Subtle rim bevel around workbench
-    const edgeMat = new THREE.MeshStandardMaterial({
-      color: 0x1e293b,
-      metalness: 0.6,
-      roughness: 0.35,
-    });
-    const edgeFrame = new THREE.Mesh(new THREE.BoxGeometry(2.24, 0.04, 1.39), edgeMat);
-    edgeFrame.position.set(0, -0.045, 0.02);
-    this.scene.add(edgeFrame);
+    if (id === 'kitchen-vla') {
+      // Bright warm daylight home kitchen
+      this.scene.background = new THREE.Color(0xe7e0d5);
+      this.scene.fog = new THREE.FogExp2(0xe7e0d5, 0.08);
+      this.hemiLight.intensity = 1.15;
+      this.keyLight.color.setHex(0xfff7ed);
+      this.keyLight.intensity = 1.9;
+      this.rimLight.color.setHex(0xbae6fd);
+      this.rimLight.intensity = 0.55;
 
-    // Fine metric calibration grid (10 cm major, 5 cm minor)
-    const grid = new THREE.GridHelper(2.0, 20, 0x334155, 0x1e293b);
-    grid.position.set(0, 0.001, 0.02);
-    this.scene.add(grid);
+      // Warm oak butcher-block kitchen countertop
+      const counter = new THREE.Mesh(
+        new THREE.BoxGeometry(2.3, 0.06, 1.45),
+        new THREE.MeshStandardMaterial({ color: 0xc2915e, roughness: 0.58, metalness: 0.05 })
+      );
+      counter.position.set(0, -0.03, 0.12);
+      counter.receiveShadow = true;
+      this.envGroup.add(counter);
 
-    // Floor below workbench for depth
-    const floor = new THREE.Mesh(
-      new THREE.PlaneGeometry(14, 14),
-      new THREE.MeshStandardMaterial({ color: 0x070b14, roughness: 0.9 })
-    );
-    floor.rotation.x = -Math.PI / 2;
-    floor.position.y = -0.45;
-    this.scene.add(floor);
+      // Subtle kitchen tile backsplash wall behind robot
+      const wall = new THREE.Mesh(
+        new THREE.BoxGeometry(2.8, 1.35, 0.06),
+        new THREE.MeshStandardMaterial({ color: 0xf5f2ec, roughness: 0.72 })
+      );
+      wall.position.set(0, 0.62, -0.62);
+      wall.receiveShadow = true;
+      this.envGroup.add(wall);
+
+      // Wooden cutting board on left workspace
+      const board = new THREE.Mesh(
+        new THREE.BoxGeometry(0.46, 0.016, 0.34),
+        new THREE.MeshStandardMaterial({ color: 0xa46d3d, roughness: 0.65 })
+      );
+      board.position.set(-0.22, 0.008, 0.24);
+      board.receiveShadow = true;
+      board.castShadow = true;
+      this.envGroup.add(board);
+
+      // Ceramic side plate prop (non-graspable decor)
+      const plate = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.11, 0.085, 0.012, 28),
+        new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.2 })
+      );
+      plate.position.set(0.06, 0.006, 0.44);
+      plate.receiveShadow = true;
+      this.envGroup.add(plate);
+    } else if (id === 'office-vla') {
+      // Bright modern Scandinavian office workspace
+      this.scene.background = new THREE.Color(0xdbe4ee);
+      this.scene.fog = new THREE.FogExp2(0xdbe4ee, 0.08);
+      this.hemiLight.intensity = 1.15;
+      this.keyLight.color.setHex(0xffffff);
+      this.keyLight.intensity = 1.85;
+      this.rimLight.color.setHex(0x93c5fd);
+      this.rimLight.intensity = 0.55;
+
+      // Light birch office desk
+      const desk = new THREE.Mesh(
+        new THREE.BoxGeometry(2.3, 0.055, 1.45),
+        new THREE.MeshStandardMaterial({ color: 0xdcc7a4, roughness: 0.52, metalness: 0.04 })
+      );
+      desk.position.set(0, -0.0275, 0.12);
+      desk.receiveShadow = true;
+      this.envGroup.add(desk);
+
+      // Felt dark-gray desk mat in front of robot
+      const deskMat = new THREE.Mesh(
+        new THREE.BoxGeometry(1.18, 0.005, 0.56),
+        new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.92 })
+      );
+      deskMat.position.set(0.0, 0.0025, 0.28);
+      deskMat.receiveShadow = true;
+      this.envGroup.add(deskMat);
+
+      // Sleek aluminum laptop prop in far back-left corner (gives authentic office context)
+      const laptopGroup = new THREE.Group();
+      laptopGroup.position.set(-0.56, 0.01, -0.1);
+      laptopGroup.rotation.y = 0.42;
+      const alu = new THREE.MeshStandardMaterial({ color: 0xcbd5e1, metalness: 0.78, roughness: 0.26 });
+      const base = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.014, 0.22), alu);
+      const lid = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.21, 0.01), alu);
+      lid.position.set(0, 0.105, -0.11);
+      lid.rotation.x = -0.18;
+      const screen = new THREE.Mesh(
+        new THREE.PlaneGeometry(0.295, 0.185),
+        new THREE.MeshStandardMaterial({ color: 0x1e293b, emissive: 0x0ea5e9, emissiveIntensity: 0.25 })
+      );
+      screen.position.set(0, 0.105, -0.103);
+      screen.rotation.x = -0.18;
+      laptopGroup.add(base, lid, screen);
+      this.envGroup.add(laptopGroup);
+    } else if (id === 'factory-vla') {
+      // Bright industrial cleanroom / manufacturing cell
+      this.scene.background = new THREE.Color(0xcbd5e1);
+      this.scene.fog = new THREE.FogExp2(0xcbd5e1, 0.07);
+      this.hemiLight.intensity = 1.05;
+      this.keyLight.color.setHex(0xf8fafc);
+      this.keyLight.intensity = 1.95;
+      this.rimLight.color.setHex(0x38bdf8);
+      this.rimLight.intensity = 0.65;
+
+      // Brushed steel industrial workbench
+      const bench = new THREE.Mesh(
+        new THREE.BoxGeometry(2.35, 0.06, 1.48),
+        new THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.42, metalness: 0.55 })
+      );
+      bench.position.set(0, -0.03, 0.12);
+      bench.receiveShadow = true;
+      this.envGroup.add(bench);
+
+      // Conveyor belt section on left half
+      const beltBase = new THREE.Mesh(
+        new THREE.BoxGeometry(0.54, 0.022, 0.92),
+        new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.85 })
+      );
+      beltBase.position.set(-0.26, 0.011, 0.24);
+      beltBase.receiveShadow = true;
+      this.envGroup.add(beltBase);
+
+      // Aluminum conveyor side rails + safety amber edge
+      const railMat = new THREE.MeshStandardMaterial({ color: 0x94a3b8, metalness: 0.8, roughness: 0.28 });
+      const railL = new THREE.Mesh(new THREE.BoxGeometry(0.024, 0.034, 0.94), railMat);
+      railL.position.set(-0.54, 0.017, 0.24);
+      const railR = railL.clone();
+      railR.position.x = 0.02;
+      const safetyStripe = new THREE.Mesh(
+        new THREE.BoxGeometry(0.58, 0.006, 0.024),
+        new THREE.MeshStandardMaterial({ color: 0xf59e0b, roughness: 0.4 })
+      );
+      safetyStripe.position.set(-0.26, 0.026, 0.7);
+      this.envGroup.add(railL, railR, safetyStripe);
+
+      const grid = new THREE.GridHelper(2.1, 21, 0x475569, 0x334155);
+      grid.position.set(0, 0.002, 0.12);
+      this.envGroup.add(grid);
+    } else if (id === 'dexterous-hand' || id === 'bimanual-coop') {
+      // Clean bright modern robotics research lab
+      this.scene.background = new THREE.Color(0x131c2e);
+      this.scene.fog = new THREE.FogExp2(0x131c2e, 0.16);
+      this.hemiLight.intensity = 1.0;
+      this.keyLight.color.setHex(0xffffff);
+      this.keyLight.intensity = 1.85;
+      this.rimLight.color.setHex(0x38bdf8);
+      this.rimLight.intensity = 0.75;
+
+      const bench = new THREE.Mesh(
+        new THREE.BoxGeometry(2.3, 0.06, 1.45),
+        new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.55, metalness: 0.25 })
+      );
+      bench.position.set(0, -0.03, 0.1);
+      bench.receiveShadow = true;
+      this.envGroup.add(bench);
+
+      const grid = new THREE.GridHelper(2.1, 21, 0x475569, 0x26354d);
+      grid.position.set(0, 0.002, 0.1);
+      this.envGroup.add(grid);
+    } else {
+      // Atmospheric dark studio for Dance & Digit Holo-Board
+      this.scene.background = new THREE.Color(0x0b101b);
+      this.scene.fog = new THREE.FogExp2(0x0b101b, 0.2);
+      this.hemiLight.intensity = 0.9;
+      this.keyLight.color.setHex(0xffffff);
+      this.keyLight.intensity = 1.8;
+      this.rimLight.color.setHex(0x38bdf8);
+      this.rimLight.intensity = 0.8;
+
+      const bench = new THREE.Mesh(
+        new THREE.BoxGeometry(2.3, 0.06, 1.4),
+        new THREE.MeshStandardMaterial({ color: 0x131b2c, metalness: 0.28, roughness: 0.6 })
+      );
+      bench.position.set(0, -0.03, 0.08);
+      bench.receiveShadow = true;
+      this.envGroup.add(bench);
+
+      const grid = new THREE.GridHelper(2.0, 20, 0x334155, 0x1e293b);
+      grid.position.set(0, 0.002, 0.08);
+      this.envGroup.add(grid);
+    }
   }
 
   private createReticle(color: number): THREE.Mesh {
-    const geom = new THREE.RingGeometry(0.016, 0.024, 24);
+    const geom = new THREE.RingGeometry(0.016, 0.025, 24);
     const mat = new THREE.MeshBasicMaterial({
       color,
       side: THREE.DoubleSide,
       transparent: true,
-      opacity: 0.65,
+      opacity: 0.7,
     });
     const mesh = new THREE.Mesh(geom, mat);
     mesh.rotation.x = -Math.PI / 2;
@@ -301,16 +477,132 @@ export class SceneManager {
     return mesh;
   }
 
+  private createDigitBoard(): DigitBoardHandle {
+    const group = new THREE.Group();
+    group.position.set(0.32, 0.39, 0.24);
+
+    const canvas = document.createElement('canvas');
+    canvas.width = 512;
+    canvas.height = 512;
+    const ctx = canvas.getContext('2d')!;
+    const texture = new THREE.CanvasTexture(canvas);
+    texture.colorSpace = THREE.SRGBColorSpace;
+
+    const boardMat = new THREE.MeshBasicMaterial({
+      map: texture,
+      transparent: true,
+      opacity: 0.92,
+      side: THREE.DoubleSide,
+    });
+    const board = new THREE.Mesh(new THREE.PlaneGeometry(0.44, 0.44), boardMat);
+    group.add(board);
+
+    const border = new THREE.LineSegments(
+      new THREE.EdgesGeometry(new THREE.BoxGeometry(0.446, 0.446, 0.012)),
+      new THREE.LineBasicMaterial({ color: 0x38bdf8 })
+    );
+    group.add(border);
+
+    const pillar = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.012, 0.016, 0.17, 14),
+      new THREE.MeshStandardMaterial({ color: 0x334155, metalness: 0.7, roughness: 0.3 })
+    );
+    pillar.position.set(0, -0.305, 0);
+    group.add(pillar);
+
+    this.sceneGroup.add(group);
+    return { group, canvas, ctx, texture };
+  }
+
+  private renderDigitBoardBackdrop(digit: number, airWrite: boolean): void {
+    if (!this.digitBoard) return;
+    const { ctx, canvas, texture } = this.digitBoard;
+    const w = canvas.width;
+    const h = canvas.height;
+    ctx.clearRect(0, 0, w, h);
+
+    // Translucent dark glass backing with crisp grid
+    ctx.fillStyle = 'rgba(11, 18, 34, 0.76)';
+    ctx.fillRect(0, 0, w, h);
+
+    ctx.strokeStyle = 'rgba(56, 189, 248, 0.13)';
+    ctx.lineWidth = 1;
+    for (let i = 1; i < 8; i++) {
+      const p = (w / 8) * i;
+      ctx.beginPath();
+      ctx.moveTo(p, 0);
+      ctx.lineTo(p, h);
+      ctx.moveTo(0, p);
+      ctx.lineTo(w, p);
+      ctx.stroke();
+    }
+
+    // Header badge
+    ctx.fillStyle = 'rgba(56, 189, 248, 0.9)';
+    ctx.font = '600 22px "JetBrains Mono", monospace';
+    ctx.fillText(airWrite ? 'AIR-WRITE MODE' : `TARGET NUMERAL: ${digit}`, 22, 36);
+
+    // Subtle dotted stencil guide of the exact numeral strokes
+    if (!airWrite) {
+      const strokes = DIGIT_MULTI_STROKES[digit] ?? [];
+      ctx.strokeStyle = 'rgba(56, 189, 248, 0.24)';
+      ctx.lineWidth = 8;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.setLineDash([10, 12]);
+      for (const stroke of strokes) {
+        if (stroke.length < 2) continue;
+        ctx.beginPath();
+        stroke.forEach(([nx, ny], idx) => {
+          const sx = w * 0.5 + nx * (w * 0.31);
+          const sy = h * 0.5 - ny * (h * 0.34);
+          if (idx === 0) ctx.moveTo(sx, sy);
+          else ctx.lineTo(sx, sy);
+        });
+        ctx.stroke();
+      }
+      ctx.setLineDash([]);
+    }
+
+    texture.needsUpdate = true;
+  }
+
   public getSceneId(): SceneId {
     return this.currentSceneId;
+  }
+
+  public getArmDof(): ArmDOF {
+    return this.armDof;
+  }
+
+  public setArmDof(dof: ArmDOF): void {
+    if (this.armDof === dof) return;
+    this.armDof = dof;
+    this.loadScene(this.currentSceneId);
+  }
+
+  public setGraspPitchMode(mode: GraspPitchMode): void {
+    this.graspPitchMode = mode;
+  }
+
+  public setManualPitchDeg(deg: number): void {
+    this.manualPitchRad = (clamp(deg, 90, 180) * Math.PI) / 180;
+  }
+
+  private resolveGraspPitch(arm: RobotArm, target: Vec3, handPitchOffset = 0): number {
+    if (this.graspPitchMode === 'manual') {
+      return clamp(this.manualPitchRad + handPitchOffset * 0.4, 1.15, Math.PI);
+    }
+    return computeAdaptiveToolPitch(target, arm.config, handPitchOffset * 0.45);
   }
 
   public loadScene(id: SceneId): void {
     this.currentSceneId = id;
     this.simTime = 0;
 
-    // Clear previous scene entities
+    this.buildEnvironmentForScene(id);
     this.sceneGroup.clear();
+    this.digitStrokeGroup.clear();
     this.objects.clear();
     this.arms = [];
     this.trails = [];
@@ -318,169 +610,287 @@ export class SceneManager {
     this.stageRing = null;
     this.stageSpotL = null;
     this.stageSpotR = null;
-    this.holoBoardGroup = null;
-    this.digitStrokeTrail = null;
+    this.digitBoard = null;
+    this.digitCurrentRibbon = null;
 
-    if (id === 'gripper-pick') {
+    if (id === 'kitchen-vla') {
       const arm = new RobotArm({
         id: 'main',
+        dof: this.armDof,
         endEffector: 'gripper',
-        accentColor: 0x38bdf8,
-        config: { basePosition: { x: 0, y: 0, z: -0.24 } },
+        accentColor: 0x0ea5e9,
+        config: { basePosition: { x: 0, y: 0, z: -0.28 } },
       });
       this.arms.push(arm);
       this.sceneGroup.add(arm.root);
-      this.reticles.main = this.createReticle(0x38bdf8);
+      this.reticles.main = this.createReticle(0x0ea5e9);
 
-      // Graspable cubes & cylinder + green target tray
+      // Realistic kitchen vegetables, mug & stainless utensil on cutting board
       this.objects.addObject({
-        id: 'cube_red',
-        label: 'red_cube',
-        shape: 'cube',
-        color: 0xef4444,
-        position: [-0.24, 0.04, 0.16],
-        size: 0.064,
+        id: 'carrot_01',
+        label: 'carrot',
+        shape: 'carrot',
+        color: 0xf97316,
+        position: [-0.22, 0.04, 0.2],
+        rotationY: 0.25,
       });
       this.objects.addObject({
-        id: 'cube_blue',
-        label: 'blue_cube',
-        shape: 'cube',
-        color: 0x3b82f6,
-        position: [-0.1, 0.04, 0.24],
-        size: 0.064,
+        id: 'tomato_01',
+        label: 'tomato',
+        shape: 'tomato',
+        color: 0xdc2626,
+        position: [-0.14, 0.04, 0.34],
       });
       this.objects.addObject({
-        id: 'cube_amber',
-        label: 'amber_cube',
-        shape: 'cube',
-        color: 0xf59e0b,
-        position: [-0.22, 0.04, 0.3],
-        size: 0.064,
+        id: 'pepper_01',
+        label: 'green_pepper',
+        shape: 'pepper',
+        color: 0x16a34a,
+        position: [-0.32, 0.04, 0.32],
+        rotationY: -0.35,
       });
       this.objects.addObject({
-        id: 'cyl_violet',
-        label: 'violet_cylinder',
-        shape: 'cylinder',
-        color: 0xa855f7,
-        position: [0.02, 0.05, 0.16],
-        size: 0.06,
+        id: 'mug_ceramic',
+        label: 'ceramic_mug',
+        shape: 'mug',
+        color: 0xf8fafc,
+        position: [0.06, 0.05, 0.22],
+      });
+      this.objects.addObject({
+        id: 'spoon_steel',
+        label: 'metal_spoon',
+        shape: 'spoon',
+        color: 0xe2e8f0,
+        position: [-0.04, 0.02, 0.42],
+        rotationY: 0.12,
+      });
+
+      this.objects.addTargetZone({
+        id: 'ceramic_bowl',
+        position: [0.3, 0, 0.26],
+        width: 0.24,
+        depth: 0.24,
+        color: 0x10b981,
+        style: 'bowl',
+      });
+      this.setCameraPreset('iso');
+    } else if (id === 'office-vla') {
+      const arm = new RobotArm({
+        id: 'main',
+        dof: this.armDof,
+        endEffector: 'gripper',
+        accentColor: 0x0284c7,
+        config: { basePosition: { x: 0, y: 0, z: -0.28 } },
+      });
+      this.arms.push(arm);
+      this.sceneGroup.add(arm.root);
+      this.reticles.main = this.createReticle(0x0284c7);
+
+      this.objects.addObject({
+        id: 'office_mug',
+        label: 'coffee_mug',
+        shape: 'mug',
+        color: 0x1e293b,
+        position: [-0.24, 0.05, 0.24],
+      });
+      this.objects.addObject({
+        id: 'wireless_mouse',
+        label: 'wireless_mouse',
+        shape: 'mouse',
+        color: 0xf8fafc,
+        position: [-0.04, 0.03, 0.38],
+      });
+      this.objects.addObject({
+        id: 'ballpoint_pen',
+        label: 'blue_pen',
+        shape: 'pen',
+        color: 0x2563eb,
+        position: [-0.18, 0.02, 0.44],
+        rotationY: 0.3,
+      });
+      this.objects.addObject({
+        id: 'desk_notebook',
+        label: 'notebook',
+        shape: 'notebook',
+        color: 0x0f766e,
+        position: [0.06, 0.02, 0.18],
+        rotationY: -0.15,
+      });
+
+      this.objects.addTargetZone({
+        id: 'cork_coaster',
+        position: [0.28, 0, 0.24],
+        width: 0.18,
+        depth: 0.18,
+        color: 0x10b981,
+        style: 'coaster',
       });
       this.objects.addTargetZone({
-        id: 'target_tray',
-        position: [0.28, 0, 0.2],
+        id: 'organizer_tray',
+        position: [0.28, 0, 0.44],
+        width: 0.24,
+        depth: 0.16,
+        color: 0x38bdf8,
+        style: 'tray',
+      });
+      this.setCameraPreset('iso');
+    } else if (id === 'factory-vla') {
+      const arm = new RobotArm({
+        id: 'main',
+        dof: this.armDof,
+        endEffector: 'gripper',
+        accentColor: 0xf59e0b,
+        config: { basePosition: { x: 0, y: 0, z: -0.28 } },
+      });
+      this.arms.push(arm);
+      this.sceneGroup.add(arm.root);
+      this.reticles.main = this.createReticle(0xf59e0b);
+
+      // Parts staged along the conveyor belt
+      this.objects.addObject({
+        id: 'steel_gear',
+        label: 'machined_gear',
+        shape: 'gear',
+        color: 0xcbd5e1,
+        position: [-0.24, 0.04, 0.2],
+      });
+      this.objects.addObject({
+        id: 'brass_shaft',
+        label: 'brass_shaft',
+        shape: 'shaft',
+        color: 0xd97706,
+        position: [-0.36, 0.06, 0.34],
+      });
+      this.objects.addObject({
+        id: 'battery_cell',
+        label: 'battery_module',
+        shape: 'battery',
+        color: 0x0284c7,
+        position: [-0.18, 0.04, 0.4],
+      });
+      this.objects.addObject({
+        id: 'pcb_board',
+        label: 'pcb_module',
+        shape: 'pcb',
+        color: 0x15803d,
+        position: [-0.34, 0.03, 0.12],
+      });
+
+      this.objects.addTargetZone({
+        id: 'cnc_fixture',
+        position: [0.29, 0, 0.26],
         width: 0.28,
-        depth: 0.26,
+        depth: 0.28,
         color: 0x10b981,
+        style: 'fixture',
       });
       this.setCameraPreset('iso');
     } else if (id === 'dexterous-hand') {
       const arm = new RobotArm({
         id: 'main',
+        dof: this.armDof,
         endEffector: 'dexterous',
         handSide: 'right',
         accentColor: 0x10b981,
-        config: { basePosition: { x: 0, y: 0, z: -0.26 } },
+        config: { basePosition: { x: 0, y: 0, z: -0.28 } },
       });
       this.arms.push(arm);
       this.sceneGroup.add(arm.root);
       this.reticles.main = this.createReticle(0x10b981);
 
-      // Elevated inspection pedestal + tactile objects
       const stand = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.085, 0.095, 0.06, 28),
-        new THREE.MeshStandardMaterial({ color: 0x1e293b, metalness: 0.6, roughness: 0.35 })
+        new THREE.CylinderGeometry(0.085, 0.095, 0.06, 26),
+        new THREE.MeshStandardMaterial({ color: 0x334155, metalness: 0.55, roughness: 0.35 })
       );
-      stand.position.set(-0.18, 0.03, 0.22);
+      stand.position.set(-0.2, 0.03, 0.24);
       stand.receiveShadow = true;
       stand.castShadow = true;
       this.sceneGroup.add(stand);
 
       this.objects.addObject({
-        id: 'sphere_coral',
-        label: 'tactile_sphere',
-        shape: 'sphere',
-        color: 0xf43f5e,
-        position: [-0.18, 0.1, 0.22],
-        size: 0.072,
+        id: 'dex_tomato',
+        label: 'tomato',
+        shape: 'tomato',
+        color: 0xdc2626,
+        position: [-0.2, 0.095, 0.24],
       });
       this.objects.addObject({
-        id: 'bottle_teal',
-        label: 'lab_cylinder',
-        shape: 'cylinder',
-        color: 0x14b8a6,
-        position: [0.0, 0.06, 0.24],
-        size: 0.066,
+        id: 'dex_mug',
+        label: 'ceramic_mug',
+        shape: 'mug',
+        color: 0x38bdf8,
+        position: [-0.02, 0.05, 0.3],
       });
       this.objects.addObject({
-        id: 'cube_gold',
-        label: 'gold_block',
-        shape: 'cube',
-        color: 0xeab308,
-        position: [-0.08, 0.04, 0.1],
-        size: 0.062,
+        id: 'dex_gear',
+        label: 'steel_gear',
+        shape: 'gear',
+        color: 0xe2e8f0,
+        position: [-0.1, 0.03, 0.12],
       });
+
       this.objects.addTargetZone({
-        id: 'dex_zone',
-        position: [0.26, 0, 0.22],
-        width: 0.26,
+        id: 'dex_bowl',
+        position: [0.27, 0, 0.26],
+        width: 0.24,
         depth: 0.24,
         color: 0x38bdf8,
+        style: 'bowl',
       });
       this.setCameraPreset('front');
     } else if (id === 'bimanual-coop') {
       const leftArm = new RobotArm({
         id: 'left',
+        dof: this.armDof,
         endEffector: 'gripper',
         accentColor: 0x38bdf8,
-        config: { basePosition: { x: -0.36, y: 0, z: -0.24 } },
+        config: { basePosition: { x: -0.38, y: 0, z: -0.26 } },
       });
       const rightArm = new RobotArm({
         id: 'right',
+        dof: this.armDof,
         endEffector: 'gripper',
         accentColor: 0x10b981,
-        config: { basePosition: { x: 0.36, y: 0, z: -0.24 } },
+        config: { basePosition: { x: 0.38, y: 0, z: -0.26 } },
       });
       this.arms.push(leftArm, rightArm);
       this.sceneGroup.add(leftArm.root, rightArm.root);
       this.reticles.left = this.createReticle(0x38bdf8);
       this.reticles.right = this.createReticle(0x10b981);
 
-      // Collaborative bimanual payload bar in center + side cubes
       this.objects.addObject({
         id: 'coop_bar',
         label: 'collaborative_bar',
         shape: 'bar',
         color: 0x6366f1,
-        position: [0, 0.03, 0.2],
+        position: [0, 0.03, 0.24],
         requiresBimanual: true,
       });
       this.objects.addObject({
-        id: 'left_cube',
-        label: 'cyan_cube',
-        shape: 'cube',
-        color: 0x06b6d4,
-        position: [-0.42, 0.04, 0.14],
-        size: 0.06,
+        id: 'left_gear',
+        label: 'steel_gear',
+        shape: 'gear',
+        color: 0x38bdf8,
+        position: [-0.44, 0.03, 0.18],
       });
       this.objects.addObject({
-        id: 'right_cube',
-        label: 'emerald_cube',
-        shape: 'cube',
+        id: 'right_battery',
+        label: 'battery_module',
+        shape: 'battery',
         color: 0x10b981,
-        position: [0.42, 0.04, 0.14],
-        size: 0.06,
+        position: [0.44, 0.04, 0.18],
       });
 
       this.objects.addTargetZone({
         id: 'left_bin',
-        position: [-0.46, 0, 0.34],
+        position: [-0.46, 0, 0.38],
         width: 0.22,
         depth: 0.18,
         color: 0x38bdf8,
       });
       this.objects.addTargetZone({
         id: 'right_bin',
-        position: [0.46, 0, 0.34],
+        position: [0.46, 0, 0.38],
         width: 0.22,
         depth: 0.18,
         color: 0x10b981,
@@ -489,15 +899,17 @@ export class SceneManager {
     } else if (id === 'gesture-dance') {
       const leftArm = new RobotArm({
         id: 'left',
+        dof: this.armDof,
         endEffector: 'pen',
         accentColor: 0x38bdf8,
-        config: { basePosition: { x: -0.34, y: 0, z: -0.18 } },
+        config: { basePosition: { x: -0.36, y: 0, z: -0.22 } },
       });
       const rightArm = new RobotArm({
         id: 'right',
+        dof: this.armDof,
         endEffector: 'pen',
         accentColor: 0xf43f5e,
-        config: { basePosition: { x: 0.34, y: 0, z: -0.18 } },
+        config: { basePosition: { x: 0.36, y: 0, z: -0.22 } },
       });
       this.arms.push(leftArm, rightArm);
       this.sceneGroup.add(leftArm.root, rightArm.root);
@@ -507,77 +919,44 @@ export class SceneManager {
       this.trails.push(trailL, trailR);
       this.sceneGroup.add(trailL.line, trailR.line);
 
-      // Glowing stage equalizer floor ring + colored stage spotlights
       const ringMat = new THREE.MeshStandardMaterial({
         color: 0x38bdf8,
         emissive: 0x6366f1,
         emissiveIntensity: 1.5,
         roughness: 0.25,
       });
-      this.stageRing = new THREE.Mesh(new THREE.TorusGeometry(0.46, 0.008, 12, 64), ringMat);
+      this.stageRing = new THREE.Mesh(new THREE.TorusGeometry(0.48, 0.008, 12, 64), ringMat);
       this.stageRing.rotation.x = Math.PI / 2;
-      this.stageRing.position.set(0, 0.008, 0.08);
+      this.stageRing.position.set(0, 0.008, 0.12);
       this.sceneGroup.add(this.stageRing);
 
-      this.stageSpotL = new THREE.PointLight(0x38bdf8, 2.2, 2.6);
-      this.stageSpotL.position.set(-0.55, 0.75, 0.35);
-      this.stageSpotR = new THREE.PointLight(0xf43f5e, 2.2, 2.6);
-      this.stageSpotR.position.set(0.55, 0.75, 0.35);
+      this.stageSpotL = new THREE.PointLight(0x38bdf8, 2.2, 2.8);
+      this.stageSpotL.position.set(-0.58, 0.78, 0.38);
+      this.stageSpotR = new THREE.PointLight(0xf43f5e, 2.2, 2.8);
+      this.stageSpotR.position.set(0.58, 0.78, 0.38);
       this.sceneGroup.add(this.stageSpotL, this.stageSpotR);
       this.setCameraPreset('front');
     } else if (id === 'digit-studio') {
-      // Left arm: 5-finger Dexterous Hand posing digits 0-9 facing viewer
       const poseArm = new RobotArm({
         id: 'left',
+        dof: this.armDof,
         endEffector: 'dexterous',
         handSide: 'right',
         accentColor: 0x10b981,
-        config: { basePosition: { x: -0.34, y: 0, z: -0.18 } },
+        config: { basePosition: { x: -0.36, y: 0, z: -0.22 } },
       });
-      // Right arm: Glowing Pen Arm tracing the digit on a glass holo-board
       const penArm = new RobotArm({
         id: 'right',
+        dof: this.armDof,
         endEffector: 'pen',
         accentColor: 0x38bdf8,
-        config: { basePosition: { x: 0.34, y: 0, z: -0.18 } },
+        config: { basePosition: { x: 0.34, y: 0, z: -0.24 } },
       });
       this.arms.push(poseArm, penArm);
       this.sceneGroup.add(poseArm.root, penArm.root);
 
-      // Sleek translucent holo-drawing glass board on right side
-      this.holoBoardGroup = new THREE.Group();
-      this.holoBoardGroup.position.set(0.32, 0.38, 0.22);
-
-      const glassMat = new THREE.MeshStandardMaterial({
-        color: 0x0f172a,
-        transparent: true,
-        opacity: 0.42,
-        metalness: 0.1,
-        roughness: 0.2,
-      });
-      const board = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.42, 0.008), glassMat);
-      this.holoBoardGroup.add(board);
-
-      const frameMat = new THREE.MeshStandardMaterial({
-        color: 0x38bdf8,
-        emissive: 0x0ea5e9,
-        emissiveIntensity: 0.7,
-      });
-      const border = new THREE.LineSegments(
-        new THREE.EdgesGeometry(new THREE.BoxGeometry(0.425, 0.425, 0.012)),
-        new THREE.LineBasicMaterial({ color: 0x38bdf8 })
-      );
-      this.holoBoardGroup.add(border);
-
-      const pillar = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.016, 0.17, 14), frameMat);
-      pillar.position.set(0, -0.295, 0);
-      this.holoBoardGroup.add(pillar);
-      this.sceneGroup.add(this.holoBoardGroup);
-
-      this.digitStrokeTrail = new TrailRibbon(240, 0x38bdf8);
-      this.trails.push(this.digitStrokeTrail);
-      this.sceneGroup.add(this.digitStrokeTrail.line);
-      this.triggerDigit(5);
+      this.digitBoard = this.createDigitBoard();
+      this.triggerDigit(5, true);
       this.setCameraPreset('front');
     }
   }
@@ -586,26 +965,39 @@ export class SceneManager {
     this.objects.resetObjects();
     this.clearTrails();
     if (this.currentSceneId === 'digit-studio') {
-      this.digitTraceProgress = 0;
+      this.triggerDigit(this.activeDigit, true);
     }
   }
 
   public clearTrails(): void {
     for (const tr of this.trails) tr.clear();
+    this.digitStrokeGroup.clear();
+    this.digitCurrentRibbon = null;
   }
 
-  public triggerDigit(digit: number): void {
+  public triggerDigit(digit: number, force = false, lockManual = false): void {
     const d = clamp(Math.round(digit), 0, 9);
-    if (d !== this.activeDigit || this.digitTraceProgress >= 1) {
-      this.activeDigit = d;
-      this.digitTraceProgress = 0;
-      this.digitStrokeTrail?.clear();
-    }
+    if (lockManual) this.digitAutoCycle = false;
+    if (!force && d === this.activeDigit && this.digitPenState !== 'done') return;
+
+    this.activeDigit = d;
+    this.digitStrokeIndex = 0;
+    this.digitPointProgress = 0;
+    this.digitPenState = 'travel';
+    this.digitStrokeGroup.clear();
+    this.digitCurrentRibbon = null;
+    this.renderDigitBoardBackdrop(d, this.digitAirWriteMode);
   }
 
   public setDigitAirWrite(enabled: boolean): void {
     this.digitAirWriteMode = enabled;
-    this.digitStrokeTrail?.clear();
+    this.airWriteWasDrawing = false;
+    this.digitStrokeGroup.clear();
+    this.digitCurrentRibbon = null;
+    this.renderDigitBoardBackdrop(this.activeDigit, enabled);
+    if (!enabled) {
+      this.triggerDigit(this.activeDigit, true);
+    }
   }
 
   public setBeatEnabled(enabled: boolean): void {
@@ -617,10 +1009,11 @@ export class SceneManager {
   }
 
   public setMousePointer(nx: number, ny: number, wheelDelta?: number): void {
-    this.mousePos.x = clamp(nx * 0.55, -0.58, 0.58);
-    this.mousePos.y = clamp(0.32 + ny * 0.35, 0.05, 0.66);
+    this.mousePos.x = clamp(nx * 0.62, -0.66, 0.66);
+    this.mousePos.y = clamp(0.32 + ny * 0.36, 0.04, 0.72);
     if (wheelDelta !== undefined) {
-      this.mousePos.z = clamp(this.mousePos.z + wheelDelta * 0.0005, -0.1, 0.44);
+      // Extended forward reach up to +0.58 m!
+      this.mousePos.z = clamp(this.mousePos.z + wheelDelta * 0.00055, -0.08, 0.58);
     }
   }
 
@@ -630,17 +1023,17 @@ export class SceneManager {
 
   public setCameraPreset(preset: CameraPreset): void {
     if (preset === 'iso') {
-      this.camera.position.set(0.0, 0.9, 1.38);
-      this.controls.target.set(0, 0.25, 0.06);
+      this.camera.position.set(0.0, 0.94, 1.46);
+      this.controls.target.set(0, 0.22, 0.14);
     } else if (preset === 'front') {
-      this.camera.position.set(0.0, 0.56, 1.46);
-      this.controls.target.set(0, 0.3, 0.05);
+      this.camera.position.set(0.0, 0.56, 1.52);
+      this.controls.target.set(0, 0.3, 0.1);
     } else if (preset === 'top') {
-      this.camera.position.set(0.0, 1.52, 0.28);
-      this.controls.target.set(0, 0.08, 0.1);
+      this.camera.position.set(0.0, 1.58, 0.32);
+      this.controls.target.set(0, 0.08, 0.16);
     } else {
-      this.camera.position.set(1.38, 0.68, 0.35);
-      this.controls.target.set(0, 0.24, 0.08);
+      this.camera.position.set(1.44, 0.72, 0.42);
+      this.controls.target.set(0, 0.22, 0.16);
     }
     this.controls.update();
   }
@@ -660,10 +1053,15 @@ export class SceneManager {
     this.simTime += safeDt;
 
     let beatPulse = 0;
-    let reportedDigit: number | null = this.currentSceneId === 'digit-studio' ? this.activeDigit : null;
+    let reportedDigit: number | null =
+      this.currentSceneId === 'digit-studio' ? this.activeDigit : null;
 
-    if (this.currentSceneId === 'gripper-pick') {
-      this.updateGripperPick(mode, hands);
+    if (
+      this.currentSceneId === 'kitchen-vla' ||
+      this.currentSceneId === 'office-vla' ||
+      this.currentSceneId === 'factory-vla'
+    ) {
+      this.updateTabletopVlaScene(mode, hands);
     } else if (this.currentSceneId === 'dexterous-hand') {
       this.updateDexterousScene(mode, hands);
     } else if (this.currentSceneId === 'bimanual-coop') {
@@ -680,12 +1078,11 @@ export class SceneManager {
 
     this.objects.update(this.arms, safeDt);
 
-    // Update target ground projection reticles
     for (const arm of this.arms) {
       const reticle = this.reticles[arm.id];
       if (reticle) {
         arm.getTcpWorldPosition(this.tmpVec);
-        reticle.position.set(this.tmpVec.x, 0.004, this.tmpVec.z);
+        reticle.position.set(this.tmpVec.x, 0.006, this.tmpVec.z);
       }
     }
 
@@ -695,82 +1092,90 @@ export class SceneManager {
     return { activeDigit: reportedDigit, beatPulse };
   }
 
-  private updateGripperPick(mode: ControlMode, hands: Record<HandSide, HandPoseState>): void {
+  private updateTabletopVlaScene(mode: ControlMode, hands: Record<HandSide, HandPoseState>): void {
     const arm = this.arms[0];
     if (!arm) return;
 
     if (mode === 'webcam') {
       const h = this.getPrimaryHand(hands);
       if (h) {
-        arm.setTargetPose(
-          { x: h.targetPos.x, y: Math.max(0.045, h.targetPos.y), z: h.targetPos.z },
-          Math.PI - 0.12 + h.targetEuler.x * 0.25,
-          h.targetEuler.z,
-          0
-        );
+        // Extended forward reach Z up to 0.56 m
+        const target: Vec3 = {
+          x: clamp(h.targetPos.x * 1.12, -0.62, 0.62),
+          y: clamp(h.targetPos.y, 0.038, 0.72),
+          z: clamp(h.targetPos.z + 0.08, -0.06, 0.56),
+        };
+        const pitch = this.resolveGraspPitch(arm, target, h.targetEuler.x);
+        arm.setTargetPose(target, pitch, h.targetEuler.z, h.targetEuler.y * 0.3);
         arm.setGripperCommand(h.pinchAmount);
       }
     } else if (mode === 'mouse') {
-      arm.setTargetPose(
-        { x: this.mousePos.x, y: Math.max(0.045, this.mousePos.y), z: this.mousePos.z },
-        Math.PI - 0.1,
-        0,
-        0
-      );
-      arm.setGripperCommand(this.mouseGrasp ? 0.95 : 0.08);
+      const target: Vec3 = {
+        x: this.mousePos.x,
+        y: Math.max(0.038, this.mousePos.y),
+        z: this.mousePos.z,
+      };
+      const pitch = this.resolveGraspPitch(arm, target, 0);
+      arm.setTargetPose(target, pitch, 0, 0);
+      arm.setGripperCommand(this.mouseGrasp ? 0.96 : 0.06);
     } else {
-      // Smooth autonomous pick-and-place demonstration cycle
-      const cycle = this.simTime % 8.0;
+      // Realistic pick-and-place VLA demo cycle targeting primary scene object -> primary target zone
+      const cycle = this.simTime % 8.4;
       const obj = this.objects.objects[0];
-      const pickX = obj ? obj.initialPos.x : -0.24;
-      const pickZ = obj ? obj.initialPos.z : 0.16;
-      const dropX = 0.28;
-      const dropZ = 0.2;
+      const zone = this.objects.zones[0];
+      const pickX = obj ? obj.initialPos.x : -0.22;
+      const pickY = obj ? Math.max(0.042, obj.halfHeight + 0.014) : 0.05;
+      const pickZ = obj ? obj.initialPos.z : 0.22;
+      const dropX = zone ? zone.center.x : 0.29;
+      const dropZ = zone ? zone.center.z : 0.26;
 
       let tx = pickX;
-      let ty = 0.26;
+      let ty = 0.28;
       let tz = pickZ;
-      let grip = 0.05;
+      let grip = 0.06;
 
       if (cycle < 1.3) {
         const u = cycle / 1.3;
         tx = lerp(0.0, pickX, u);
-        ty = lerp(0.32, 0.22, u);
-        tz = lerp(0.18, pickZ, u);
-        grip = 0.05;
+        ty = lerp(0.36, 0.24, u);
+        tz = lerp(0.22, pickZ, u);
+        grip = 0.06;
       } else if (cycle < 2.2) {
         const u = (cycle - 1.3) / 0.9;
-        ty = lerp(0.22, 0.052, u);
+        ty = lerp(0.24, pickY, u);
         grip = 0.08;
-      } else if (cycle < 2.8) {
-        ty = 0.052;
-        grip = 0.95;
-      } else if (cycle < 4.4) {
-        const u = (cycle - 2.8) / 1.6;
+      } else if (cycle < 2.9) {
+        ty = pickY;
+        grip = 0.96;
+      } else if (cycle < 4.7) {
+        const u = (cycle - 2.9) / 1.8;
         tx = lerp(pickX, dropX, u);
         tz = lerp(pickZ, dropZ, u);
-        ty = 0.052 + Math.sin(u * Math.PI) * 0.24 + u * 0.06;
-        grip = 0.95;
-      } else if (cycle < 5.3) {
-        const u = (cycle - 4.4) / 0.9;
+        ty = pickY + Math.sin(u * Math.PI) * 0.25 + u * 0.07;
+        grip = 0.96;
+      } else if (cycle < 5.6) {
+        const u = (cycle - 4.7) / 0.9;
         tx = dropX;
         tz = dropZ;
-        ty = lerp(0.12, 0.075, u);
-        grip = 0.95;
-      } else if (cycle < 6.0) {
+        ty = lerp(0.15, 0.08, u);
+        grip = 0.96;
+      } else if (cycle < 6.3) {
         tx = dropX;
         tz = dropZ;
-        ty = 0.14;
-        grip = 0.05;
+        ty = 0.16;
+        grip = 0.06;
       } else {
-        const u = (cycle - 6.0) / 2.0;
+        const u = (cycle - 6.3) / 2.1;
         tx = lerp(dropX, 0.0, u);
-        ty = lerp(0.24, 0.32, u);
-        tz = lerp(dropZ, 0.18, u);
-        grip = 0.05;
-        if (cycle > 7.85) this.objects.resetObjects();
+        ty = lerp(0.26, 0.36, u);
+        tz = lerp(dropZ, 0.22, u);
+        grip = 0.06;
+        if (cycle > 8.25) this.objects.resetObjects();
       }
-      arm.setTargetPose({ x: tx, y: ty, z: tz }, Math.PI - 0.08, 0, 0);
+
+      const target = { x: tx, y: ty, z: tz };
+      const pitch = this.resolveGraspPitch(arm, target, 0);
+      arm.setTargetPose(target, pitch, 0, 0);
       arm.setGripperCommand(grip);
     }
   }
@@ -782,38 +1187,32 @@ export class SceneManager {
     if (mode === 'webcam') {
       const h = this.getPrimaryHand(hands);
       if (h) {
-        arm.setTargetPose(
-          { x: h.targetPos.x, y: Math.max(0.08, h.targetPos.y), z: h.targetPos.z },
-          Math.PI * 0.72 + h.targetEuler.x * 0.35,
-          h.targetEuler.z,
-          h.targetEuler.y * 0.3
-        );
+        const target = {
+          x: clamp(h.targetPos.x * 1.1, -0.6, 0.6),
+          y: clamp(h.targetPos.y, 0.08, 0.7),
+          z: clamp(h.targetPos.z + 0.08, -0.05, 0.54),
+        };
+        const pitch = this.resolveGraspPitch(arm, target, h.targetEuler.x - 0.35);
+        arm.setTargetPose(target, pitch, h.targetEuler.z, h.targetEuler.y * 0.3);
         arm.setFingerAngles(h.fingers);
         arm.setGripperCommand(1 - h.openness);
       }
     } else if (mode === 'mouse') {
-      arm.setTargetPose(
-        { x: this.mousePos.x, y: Math.max(0.08, this.mousePos.y), z: this.mousePos.z },
-        Math.PI * 0.74,
-        0,
-        0
-      );
+      const target = { x: this.mousePos.x, y: Math.max(0.08, this.mousePos.y), z: this.mousePos.z };
+      const pitch = this.resolveGraspPitch(arm, target, -0.35);
+      arm.setTargetPose(target, pitch, 0, 0);
       const curl = this.mouseGrasp ? 0.88 : 0.12;
       arm.setFingerAngles(createNeutralFingers(curl));
       arm.setGripperCommand(curl);
     } else {
-      // Auto Demo: articulate individual fingers -> wrap-grasp red sphere -> transport to zone
       const cycle = this.simTime % 9.0;
-      let tx = -0.18;
-      let ty = 0.32;
-      let tz = 0.22;
+      let tx = -0.2;
+      let ty = 0.34;
+      let tz = 0.24;
       let fingers: FingerAngles = createNeutralFingers(0.12);
 
       if (cycle < 2.2) {
-        // Expressive finger wave showcase
-        tx = -0.18 + Math.sin(cycle * 1.4) * 0.05;
-        ty = 0.34;
-        tz = 0.22;
+        tx = -0.2 + Math.sin(cycle * 1.4) * 0.05;
         const w = (phase: number) => 0.45 + 0.42 * Math.sin(cycle * 4.5 + phase);
         fingers = {
           thumbOpposition: 0.35,
@@ -826,29 +1225,29 @@ export class SceneManager {
           splay: 0.65,
         };
       } else if (cycle < 3.4) {
-        const u = (cycle - 2.2) / 1.2;
-        ty = lerp(0.34, 0.13, u);
-        fingers = createNeutralFingers(0.14);
+        ty = lerp(0.34, 0.13, (cycle - 2.2) / 1.2);
       } else if (cycle < 4.2) {
         ty = 0.13;
-        fingers = createNeutralFingers(0.86);
+        fingers = createNeutralFingers(0.88);
       } else if (cycle < 6.4) {
         const u = (cycle - 4.2) / 2.2;
-        tx = lerp(-0.18, 0.26, u);
-        ty = 0.13 + Math.sin(u * Math.PI) * 0.22;
-        fingers = createNeutralFingers(0.86);
+        tx = lerp(-0.2, 0.27, u);
+        tz = lerp(0.24, 0.26, u);
+        ty = 0.13 + Math.sin(u * Math.PI) * 0.24;
+        fingers = createNeutralFingers(0.88);
       } else if (cycle < 7.4) {
-        tx = 0.26;
-        ty = 0.15;
+        tx = 0.27;
+        tz = 0.26;
+        ty = 0.16;
         fingers = createNeutralFingers(0.1);
       } else {
         const u = (cycle - 7.4) / 1.6;
-        tx = lerp(0.26, -0.18, u);
+        tx = lerp(0.27, -0.2, u);
         ty = lerp(0.24, 0.34, u);
-        fingers = createNeutralFingers(0.12);
         if (cycle > 8.85) this.objects.resetObjects();
       }
-      arm.setTargetPose({ x: tx, y: ty, z: tz }, Math.PI * 0.76, 0, 0);
+      const target = { x: tx, y: ty, z: tz };
+      arm.setTargetPose(target, this.resolveGraspPitch(arm, target, -0.35), 0, 0);
       arm.setFingerAngles(fingers);
       arm.setGripperCommand(arm.getGripperClosure());
     }
@@ -862,13 +1261,14 @@ export class SceneManager {
     if (mode === 'webcam') {
       if (hands.left.detected) {
         const hl = hands.left;
+        const target = {
+          x: clamp(hl.targetPos.x - 0.16, -0.72, 0.14),
+          y: clamp(hl.targetPos.y, 0.04, 0.7),
+          z: clamp(hl.targetPos.z + 0.08, -0.04, 0.56),
+        };
         leftArm.setTargetPose(
-          {
-            x: clamp(hl.targetPos.x - 0.14, -0.68, 0.12),
-            y: Math.max(0.045, hl.targetPos.y),
-            z: hl.targetPos.z,
-          },
-          Math.PI - 0.1,
+          target,
+          this.resolveGraspPitch(leftArm, target, hl.targetEuler.x),
           hl.targetEuler.z,
           0
         );
@@ -876,13 +1276,14 @@ export class SceneManager {
       }
       if (hands.right.detected) {
         const hr = hands.right;
+        const target = {
+          x: clamp(hr.targetPos.x + 0.16, -0.14, 0.72),
+          y: clamp(hr.targetPos.y, 0.04, 0.7),
+          z: clamp(hr.targetPos.z + 0.08, -0.04, 0.56),
+        };
         rightArm.setTargetPose(
-          {
-            x: clamp(hr.targetPos.x + 0.14, -0.12, 0.68),
-            y: Math.max(0.045, hr.targetPos.y),
-            z: hr.targetPos.z,
-          },
-          Math.PI - 0.1,
+          target,
+          this.resolveGraspPitch(rightArm, target, hr.targetEuler.x),
           hr.targetEuler.z,
           0
         );
@@ -890,77 +1291,43 @@ export class SceneManager {
       }
     } else if (mode === 'mouse') {
       if (this.mouseArmMode === 'sync') {
-        leftArm.setTargetPose(
-          {
-            x: clamp(this.mousePos.x - 0.16, -0.66, 0.05),
-            y: Math.max(0.045, this.mousePos.y),
-            z: this.mousePos.z,
-          },
-          Math.PI - 0.1,
-          0,
-          0
-        );
-        rightArm.setTargetPose(
-          {
-            x: clamp(this.mousePos.x + 0.16, -0.05, 0.66),
-            y: Math.max(0.045, this.mousePos.y),
-            z: this.mousePos.z,
-          },
-          Math.PI - 0.1,
-          0,
-          0
-        );
-        leftArm.setGripperCommand(this.mouseGrasp ? 0.95 : 0.08);
-        rightArm.setGripperCommand(this.mouseGrasp ? 0.95 : 0.08);
+        const lt = { x: clamp(this.mousePos.x - 0.16, -0.7, 0.06), y: Math.max(0.04, this.mousePos.y), z: this.mousePos.z };
+        const rt = { x: clamp(this.mousePos.x + 0.16, -0.06, 0.7), y: Math.max(0.04, this.mousePos.y), z: this.mousePos.z };
+        leftArm.setTargetPose(lt, this.resolveGraspPitch(leftArm, lt), 0, 0);
+        rightArm.setTargetPose(rt, this.resolveGraspPitch(rightArm, rt), 0, 0);
+        leftArm.setGripperCommand(this.mouseGrasp ? 0.96 : 0.06);
+        rightArm.setGripperCommand(this.mouseGrasp ? 0.96 : 0.06);
       } else if (this.mouseArmMode === 'left') {
-        leftArm.setTargetPose(
-          {
-            x: clamp(this.mousePos.x - 0.15, -0.68, 0.1),
-            y: Math.max(0.045, this.mousePos.y),
-            z: this.mousePos.z,
-          },
-          Math.PI - 0.1,
-          0,
-          0
-        );
-        leftArm.setGripperCommand(this.mouseGrasp ? 0.95 : 0.08);
+        const lt = { x: clamp(this.mousePos.x - 0.16, -0.72, 0.12), y: Math.max(0.04, this.mousePos.y), z: this.mousePos.z };
+        leftArm.setTargetPose(lt, this.resolveGraspPitch(leftArm, lt), 0, 0);
+        leftArm.setGripperCommand(this.mouseGrasp ? 0.96 : 0.06);
       } else {
-        rightArm.setTargetPose(
-          {
-            x: clamp(this.mousePos.x + 0.15, -0.1, 0.68),
-            y: Math.max(0.045, this.mousePos.y),
-            z: this.mousePos.z,
-          },
-          Math.PI - 0.1,
-          0,
-          0
-        );
-        rightArm.setGripperCommand(this.mouseGrasp ? 0.95 : 0.08);
+        const rt = { x: clamp(this.mousePos.x + 0.16, -0.12, 0.72), y: Math.max(0.04, this.mousePos.y), z: this.mousePos.z };
+        rightArm.setTargetPose(rt, this.resolveGraspPitch(rightArm, rt), 0, 0);
+        rightArm.setGripperCommand(this.mouseGrasp ? 0.96 : 0.06);
       }
     } else {
-      // Auto Demo: Both arms approach ends of the collaborative bar, grasp simultaneously, lift & tilt
       const cycle = this.simTime % 8.0;
       let lx = -0.16;
       let rx = 0.16;
-      let ly = 0.24;
-      let ry = 0.24;
-      const z = 0.2;
+      let ly = 0.26;
+      let ry = 0.26;
+      const z = 0.24;
       let grip = 0.06;
 
       if (cycle < 1.5) {
         const u = cycle / 1.5;
-        ly = lerp(0.28, 0.04, u);
-        ry = lerp(0.28, 0.04, u);
-        grip = 0.06;
+        ly = lerp(0.3, 0.042, u);
+        ry = lerp(0.3, 0.042, u);
       } else if (cycle < 2.2) {
-        ly = 0.04;
-        ry = 0.04;
+        ly = 0.042;
+        ry = 0.042;
         grip = 0.96;
       } else if (cycle < 5.6) {
         const u = (cycle - 2.2) / 3.4;
-        const lift = 0.04 + Math.sin(Math.min(1, u * 1.4) * Math.PI * 0.5) * 0.26;
-        const sway = Math.sin(u * Math.PI * 2) * 0.09;
-        const tilt = Math.sin(u * Math.PI * 2) * 0.05;
+        const lift = 0.042 + Math.sin(Math.min(1, u * 1.4) * Math.PI * 0.5) * 0.28;
+        const sway = Math.sin(u * Math.PI * 2) * 0.1;
+        const tilt = Math.sin(u * Math.PI * 2) * 0.055;
         lx = -0.16 + sway;
         rx = 0.16 + sway;
         ly = lift + tilt;
@@ -968,18 +1335,20 @@ export class SceneManager {
         grip = 0.96;
       } else if (cycle < 6.8) {
         const u = (cycle - 5.6) / 1.2;
-        ly = lerp(0.24, 0.042, u);
-        ry = lerp(0.24, 0.042, u);
+        ly = lerp(0.24, 0.044, u);
+        ry = lerp(0.24, 0.044, u);
         grip = 0.96;
       } else {
-        ly = 0.24;
-        ry = 0.24;
+        ly = 0.26;
+        ry = 0.26;
         grip = 0.06;
         if (cycle > 7.85) this.objects.resetObjects();
       }
 
-      leftArm.setTargetPose({ x: lx, y: ly, z }, Math.PI - 0.08, 0, 0);
-      rightArm.setTargetPose({ x: rx, y: ry, z }, Math.PI - 0.08, 0, 0);
+      const lt = { x: lx, y: ly, z };
+      const rt = { x: rx, y: ry, z };
+      leftArm.setTargetPose(lt, this.resolveGraspPitch(leftArm, lt), 0, 0);
+      rightArm.setTargetPose(rt, this.resolveGraspPitch(rightArm, rt), 0, 0);
       leftArm.setGripperCommand(grip);
       rightArm.setGripperCommand(grip);
     }
@@ -991,19 +1360,17 @@ export class SceneManager {
     if (!leftArm || !rightArm) return 0;
 
     let energy = 0.65;
-
     if (mode === 'webcam') {
       const hl = hands.left;
       const hr = hands.right;
-      const wave = Math.sin(this.simTime * 5.2) * 0.04;
-
+      const wave = Math.sin(this.simTime * 5.2) * 0.045;
       if (hl.detected) {
         energy = Math.max(energy, hl.openness);
         leftArm.setTargetPose(
           {
-            x: clamp(hl.targetPos.x - 0.14, -0.68, 0.12),
-            y: clamp(hl.targetPos.y + 0.08 + wave * hl.openness, 0.12, 0.72),
-            z: clamp(hl.targetPos.z + 0.04, -0.05, 0.42),
+            x: clamp(hl.targetPos.x - 0.16, -0.7, 0.14),
+            y: clamp(hl.targetPos.y + 0.08 + wave * hl.openness, 0.12, 0.76),
+            z: clamp(hl.targetPos.z + 0.08, -0.02, 0.5),
           },
           Math.PI * 0.52 + hl.targetEuler.x * 0.5,
           hl.targetEuler.z * 1.4,
@@ -1015,9 +1382,9 @@ export class SceneManager {
         energy = Math.max(energy, hr.openness);
         rightArm.setTargetPose(
           {
-            x: clamp(hr.targetPos.x + 0.14, -0.12, 0.68),
-            y: clamp(hr.targetPos.y + 0.08 - wave * hr.openness, 0.12, 0.72),
-            z: clamp(hr.targetPos.z + 0.04, -0.05, 0.42),
+            x: clamp(hr.targetPos.x + 0.16, -0.14, 0.7),
+            y: clamp(hr.targetPos.y + 0.08 - wave * hr.openness, 0.12, 0.76),
+            z: clamp(hr.targetPos.z + 0.08, -0.02, 0.5),
           },
           Math.PI * 0.52 + hr.targetEuler.x * 0.5,
           hr.targetEuler.z * 1.4,
@@ -1032,8 +1399,8 @@ export class SceneManager {
       const mx = this.mousePos.x;
       const my = Math.max(0.16, this.mousePos.y + 0.08);
       const mz = this.mousePos.z;
-      leftArm.setTargetPose({ x: clamp(-mx - 0.2, -0.65, 0.05), y: my, z: mz }, Math.PI * 0.55, mx * 1.5, 0);
-      rightArm.setTargetPose({ x: clamp(mx + 0.2, -0.05, 0.65), y: my, z: mz }, Math.PI * 0.55, -mx * 1.5, 0);
+      leftArm.setTargetPose({ x: clamp(-mx - 0.2, -0.68, 0.06), y: my, z: mz }, Math.PI * 0.55, mx * 1.5, 0);
+      rightArm.setTargetPose({ x: clamp(mx + 0.2, -0.06, 0.68), y: my, z: mz }, Math.PI * 0.55, -mx * 1.5, 0);
       leftArm.setPenGlow(true);
       rightArm.setPenGlow(true);
     } else {
@@ -1041,8 +1408,6 @@ export class SceneManager {
     }
 
     const pulse = this.beatSynth.tick(this.simTime, energy);
-
-    // Animate floor ring & spotlights to the rhythm
     if (this.stageRing) {
       const s = 1 + pulse * 0.08;
       this.stageRing.scale.set(s, s, 1);
@@ -1052,8 +1417,6 @@ export class SceneManager {
       this.stageSpotL.intensity = 1.6 + pulse * 1.8;
       this.stageSpotR.intensity = 1.6 + pulse * 1.8;
     }
-
-    // Push glowing trails
     if (this.trails[0] && this.trails[1]) {
       this.trails[0].push(leftArm.getTcpWorldPosition(this.tmpVec));
       this.trails[1].push(rightArm.getTcpWorldPosition(this.tmpVec));
@@ -1062,14 +1425,12 @@ export class SceneManager {
   }
 
   private applyDanceChoreography(leftArm: RobotArm, rightArm: RobotArm, t: number): void {
-    // Graceful Lissajous figure-8 dual-arm choreography
-    const lx = -0.32 + Math.sin(t * 2.1) * 0.22;
-    const ly = 0.42 + Math.sin(t * 4.2) * 0.16;
-    const lz = 0.18 + Math.cos(t * 2.1) * 0.12;
-
-    const rx = 0.32 - Math.sin(t * 2.1 + 0.4) * 0.22;
-    const ry = 0.42 + Math.sin(t * 4.2 + Math.PI * 0.5) * 0.16;
-    const rz = 0.18 + Math.cos(t * 2.1 + 0.4) * 0.12;
+    const lx = -0.34 + Math.sin(t * 2.1) * 0.24;
+    const ly = 0.44 + Math.sin(t * 4.2) * 0.17;
+    const lz = 0.22 + Math.cos(t * 2.1) * 0.14;
+    const rx = 0.34 - Math.sin(t * 2.1 + 0.4) * 0.24;
+    const ry = 0.44 + Math.sin(t * 4.2 + Math.PI * 0.5) * 0.17;
+    const rz = 0.22 + Math.cos(t * 2.1 + 0.4) * 0.14;
 
     leftArm.setTargetPose({ x: lx, y: ly, z: lz }, Math.PI * 0.5 + Math.sin(t * 2.1) * 0.35, Math.sin(t * 3), 0);
     rightArm.setTargetPose({ x: rx, y: ry, z: rz }, Math.PI * 0.5 - Math.sin(t * 2.1) * 0.35, -Math.sin(t * 3), 0);
@@ -1077,6 +1438,9 @@ export class SceneManager {
     rightArm.setPenGlow(true);
   }
 
+  /**
+   * Clean multi-stroke Pen-Up / Pen-Down numeral writer (0–9) + dexterous finger mirror.
+   */
   private updateDigitScene(
     dt: number,
     mode: ControlMode,
@@ -1088,77 +1452,127 @@ export class SceneManager {
 
     const primary = this.getPrimaryHand(hands);
 
-    // 1. Update left dexterous hand posing arm
-    let displayFingers: FingerAngles = DIGIT_FINGER_PRESETS[this.activeDigit] ?? DIGIT_FINGER_PRESETS[5];
+    // 1. Left dexterous hand posing arm
+    let displayFingers: FingerAngles =
+      DIGIT_FINGER_PRESETS[this.activeDigit] ?? DIGIT_FINGER_PRESETS[5];
     let poseTarget: Vec3 = {
-      x: -0.34 + Math.sin(this.simTime * 1.2) * 0.025,
-      y: 0.34 + Math.cos(this.simTime * 1.6) * 0.018,
-      z: 0.16,
+      x: -0.36 + Math.sin(this.simTime * 1.2) * 0.02,
+      y: 0.36 + Math.cos(this.simTime * 1.6) * 0.015,
+      z: 0.18,
     };
 
     if (mode === 'webcam' && primary) {
       displayFingers = primary.fingers;
       poseTarget = {
-        x: clamp(-0.34 + primary.targetPos.x * 0.25, -0.52, -0.14),
-        y: clamp(primary.targetPos.y + 0.06, 0.22, 0.56),
-        z: 0.16,
+        x: clamp(-0.36 + primary.targetPos.x * 0.24, -0.54, -0.16),
+        y: clamp(primary.targetPos.y + 0.08, 0.22, 0.58),
+        z: 0.18,
       };
       if (primary.digit !== null && primary.digit !== this.activeDigit && !this.digitAirWriteMode) {
-        this.triggerDigit(primary.digit);
+        this.triggerDigit(primary.digit, true);
       }
     } else if (mode === 'demo') {
-      // Cycle through digits 0..9 cleanly every 3.4s
-      const autoDigit = Math.floor(this.simTime / 3.4) % 10;
-      if (autoDigit !== this.activeDigit) {
-        this.triggerDigit(autoDigit);
+      if (this.digitAutoCycle) {
+        const autoDigit = Math.floor(this.simTime / 4.2) % 10;
+        if (autoDigit !== this.activeDigit) {
+          this.triggerDigit(autoDigit, true, false);
+        }
       }
       displayFingers = DIGIT_FINGER_PRESETS[this.activeDigit];
     }
 
-    // Orient dexterous hand upright facing the camera (+Z) so fingers are super legible
     poseArm.setTargetPose(poseTarget, 0.22, 0, 0);
     poseArm.setFingerAngles(displayFingers);
 
-    // 2. Update right pen arm (either Air-Write direct follow OR auto-trace recognized digit glyph)
-    const boardCenter = { x: 0.32, y: 0.38, z: 0.2 };
+    // 2. Right pen arm on holo-board at (0.32, 0.39, 0.24)
+    const boardCx = 0.32;
+    const boardCy = 0.39;
+    const boardZDraw = 0.232;
+    const boardZLift = 0.155; // Retracted pen-up clearance
+    const scaleX = 0.136; // matches 0.44 * 0.31 on canvas texture
+    const scaleY = 0.149; // matches 0.44 * 0.34 on canvas texture
 
     if (this.digitAirWriteMode && (mode === 'webcam' || mode === 'mouse')) {
       const srcPos =
         mode === 'webcam' && primary
           ? primary.targetPos
           : { x: this.mousePos.x, y: this.mousePos.y, z: this.mousePos.z };
-      const px = clamp(boardCenter.x + srcPos.x * 0.42, 0.13, 0.51);
-      const py = clamp(boardCenter.y + (srcPos.y - 0.3) * 0.65, 0.19, 0.57);
-      const drawing = mode === 'webcam' ? (primary ? primary.pinchAmount < 0.65 : false) : this.mouseGrasp;
-      penArm.setTargetPose({ x: px, y: py, z: drawing ? 0.21 : 0.14 }, Math.PI * 0.5, 0, 0);
+      const px = clamp(boardCx + srcPos.x * 0.42, 0.13, 0.51);
+      const py = clamp(boardCy + (srcPos.y - 0.3) * 0.65, 0.2, 0.58);
+      const drawing =
+        mode === 'webcam' ? (primary ? primary.pinchAmount < 0.62 : false) : this.mouseGrasp;
+
+      penArm.setTargetPose({ x: px, y: py, z: drawing ? boardZDraw : boardZLift }, Math.PI * 0.5, 0, 0);
       penArm.setPenGlow(drawing, 0x38bdf8);
-      if (drawing && this.digitStrokeTrail) {
-        this.digitStrokeTrail.push(penArm.getTcpWorldPosition(this.tmpVec));
+
+      if (drawing) {
+        if (!this.airWriteWasDrawing || !this.digitCurrentRibbon) {
+          this.digitCurrentRibbon = new TrailRibbon(220, 0x38bdf8);
+          this.digitStrokeGroup.add(this.digitCurrentRibbon.line);
+        }
+        this.digitCurrentRibbon.push(penArm.getTcpWorldPosition(this.tmpVec));
       }
-    } else {
-      // Trace canonical glowing 3D digit path on the holo-board
-      const pts = DIGIT_STROKES[this.activeDigit] ?? DIGIT_STROKES[5];
-      this.digitTraceProgress = Math.min(1, this.digitTraceProgress + dt * 0.48);
+      this.airWriteWasDrawing = drawing;
+      return this.activeDigit;
+    }
 
-      const segCount = Math.max(1, pts.length - 1);
-      const scaled = this.digitTraceProgress * segCount;
-      const segIdx = Math.min(segCount - 1, Math.floor(scaled));
-      const localT = scaled - segIdx;
-      const p0 = pts[segIdx];
-      const p1 = pts[segIdx + 1];
+    // Multi-stroke Pen-Up / Pen-Down state machine for crisp 0–9 numerals
+    const strokes = DIGIT_MULTI_STROKES[this.activeDigit] ?? DIGIT_MULTI_STROKES[5];
+    if (this.digitStrokeIndex >= strokes.length) {
+      this.digitPenState = 'done';
+      // Park pen retracted cleanly off the glass
+      penArm.setTargetPose({ x: boardCx + 0.14, y: boardCy - 0.12, z: boardZLift }, Math.PI * 0.5, 0, 0);
+      penArm.setPenGlow(false);
+      return this.activeDigit;
+    }
 
-      const gx = lerp(p0[0], p1[0], localT) * 0.14;
-      const gy = lerp(p0[1], p1[1], localT) * 0.155;
+    const stroke = strokes[this.digitStrokeIndex];
+    const startPt = stroke[0];
+    const startWorld = {
+      x: boardCx + startPt[0] * scaleX,
+      y: boardCy + startPt[1] * scaleY,
+      z: boardZDraw,
+    };
 
-      penArm.setTargetPose(
-        { x: boardCenter.x + gx, y: boardCenter.y + gy, z: boardCenter.z },
-        Math.PI * 0.52,
-        0,
-        0
-      );
-      penArm.setPenGlow(this.digitTraceProgress < 0.99, 0x38bdf8);
-      if (this.digitTraceProgress < 0.995 && this.digitStrokeTrail) {
-        this.digitStrokeTrail.push(penArm.getTcpWorldPosition(this.tmpVec));
+    if (this.digitPenState === 'travel') {
+      // Lift pen back, move cleanly to stroke start, then approach board before drawing
+      const tcp = penArm.getTcpWorldPosition(this.tmpVec);
+      const xyErr = Math.hypot(tcp.x - startWorld.x, tcp.y - startWorld.y);
+      const zGoal = xyErr > 0.03 ? boardZLift : boardZDraw;
+      penArm.setTargetPose({ x: startWorld.x, y: startWorld.y, z: zGoal }, Math.PI * 0.5, 0, 0);
+      penArm.setPenGlow(false);
+
+      if (xyErr < 0.018 && Math.abs(tcp.z - boardZDraw) < 0.02) {
+        this.digitPenState = 'draw';
+        this.digitPointProgress = 0;
+        this.digitCurrentRibbon = new TrailRibbon(140, 0x38bdf8);
+        this.digitStrokeGroup.add(this.digitCurrentRibbon.line);
+        // Seed exact starting point on the board plane
+        this.digitCurrentRibbon.push(new THREE.Vector3(startWorld.x, startWorld.y, boardZDraw + 0.012));
+      }
+    } else if (this.digitPenState === 'draw') {
+      const segCount = Math.max(1, stroke.length - 1);
+      // Smooth steady writing speed (~24 waypoints/sec)
+      this.digitPointProgress = Math.min(segCount, this.digitPointProgress + dt * 26);
+
+      const segIdx = Math.min(segCount - 1, Math.floor(this.digitPointProgress));
+      const localT = this.digitPointProgress - segIdx;
+      const p0 = stroke[segIdx];
+      const p1 = stroke[segIdx + 1];
+
+      const gx = boardCx + lerp(p0[0], p1[0], localT) * scaleX;
+      const gy = boardCy + lerp(p0[1], p1[1], localT) * scaleY;
+
+      penArm.setTargetPose({ x: gx, y: gy, z: boardZDraw }, Math.PI * 0.5, 0, 0);
+      penArm.setPenGlow(true, 0x38bdf8);
+
+      // Push crisp board-aligned point synced to pen progress (never smears during travel!)
+      this.digitCurrentRibbon?.push(new THREE.Vector3(gx, gy, boardZDraw + 0.012));
+
+      if (this.digitPointProgress >= segCount) {
+        this.digitStrokeIndex++;
+        this.digitPenState = this.digitStrokeIndex < strokes.length ? 'travel' : 'done';
+        this.digitCurrentRibbon = null;
       }
     }
 
@@ -1173,14 +1587,13 @@ export class SceneManager {
     return this.objects.getTelemetry();
   }
 
-  /**
-   * Captures a compact 320x180 JPEG observation frame directly from the WebGL viewport
-   * for multi-modal Vision-Language-Action (VLA) dataset recording.
-   */
-  public captureRgbObservationBytes(): Uint8Array | null {
+  public getTaskRewardAndSuccess(): { reward: number; taskSuccess: boolean } {
+    return this.objects.getTaskRewardAndSuccess();
+  }
+
+  private renderCameraToJpeg(cam: THREE.Camera): Uint8Array | null {
     if (!this.captureCtx) return null;
-    // Render synchronously right before copying so preserveDrawingBuffer can stay false
-    this.renderer.render(this.scene, this.camera);
+    this.renderer.render(this.scene, cam);
     this.captureCtx.drawImage(
       this.renderer.domElement,
       0,
@@ -1193,10 +1606,25 @@ export class SceneManager {
     if (!base64) return null;
     const bin = atob(base64);
     const bytes = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) {
-      bytes[i] = bin.charCodeAt(i);
-    }
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
     return bytes;
+  }
+
+  /**
+   * Captures synchronized Dual-View RGB observations for VLA policy training:
+   *  1. Fixed third-person exterior camera (`observation.images.exterior`)
+   *  2. Wrist-mounted eye-in-hand camera (`observation.images.wrist`)
+   */
+  public captureDualRgbObservations(): {
+    exterior: Uint8Array | null;
+    wrist: Uint8Array | null;
+  } {
+    const exterior = this.renderCameraToJpeg(this.fixedExteriorCamera);
+    const primaryArm = this.arms[0];
+    const wrist = primaryArm ? this.renderCameraToJpeg(primaryArm.wristCamera) : null;
+    // Restore user viewport render cleanly
+    this.renderer.render(this.scene, this.camera);
+    return { exterior, wrist };
   }
 
   private handleResize = (): void => {

@@ -368,6 +368,33 @@ body,
   animation: pulse-rec 1.2s infinite;
 }
 
+.badge-emerald {
+  background: rgba(16, 185, 129, 0.16);
+  color: #34d399;
+  border: 1px solid rgba(16, 185, 129, 0.4);
+}
+
+.config-inline {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.segmented.compact {
+  min-width: 176px;
+  padding: 2px;
+}
+
+.segmented.compact .seg-btn {
+  padding: 4px 6px;
+  font-size: 11px;
+}
+
+.segmented.two-col {
+  grid-template-columns: repeat(2, 1fr);
+}
+
 @keyframes pulse-rec {
   0%, 100% { opacity: 1; }
   50% { opacity: 0.55; }

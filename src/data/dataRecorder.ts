@@ -1,4 +1,5 @@
 import type {
+  ArmDOF,
   ArmTelemetry,
   ControlMode,
   EpisodeMetadata,
@@ -22,17 +23,18 @@ export interface RecorderStats {
 }
 
 /**
- * High-precision configurable-Hz (5–100 Hz) VLA episode recorder.
- * Uses a deterministic fixed-interval accumulator synchronized to performance.now()
- * and captures synchronized proprioception, actions, object poses, language instruction,
- * and optional RGB viewport observations.
+ * High-precision configurable-Hz (5–100 Hz) multi-modal VLA episode recorder.
+ * Records synchronized proprioception (5/6/7-DOF), absolute & delta EE actions,
+ * object poses, language instruction, task reward/success, and dual-view
+ * (Fixed Exterior + Wrist Eye-in-Hand) RGB frames.
  */
 export class VLADataRecorder {
   private recording = false;
   private targetHz = 30;
   private includeImages = true;
   private languageInstruction = '';
-  private sceneId: SceneId = 'gripper-pick';
+  private sceneId: SceneId = 'kitchen-vla';
+  private dof: ArmDOF = 6;
   private controlMode: ControlMode = 'demo';
   private format: ExportFormat = 'lerobot-zip';
 
@@ -83,11 +85,13 @@ export class VLADataRecorder {
 
   public start(
     sceneId: SceneId,
+    dof: ArmDOF,
     controlMode: ControlMode,
     instruction: string,
     nowMs: number
   ): void {
     this.sceneId = sceneId;
+    this.dof = dof;
     this.controlMode = controlMode;
     this.languageInstruction = instruction.trim();
     this.episodeId = `episode_${String(this.episodeCounter).padStart(6, '0')}`;
@@ -114,35 +118,39 @@ export class VLADataRecorder {
     this.images.clear();
   }
 
-  /**
-   * Called every render frame; records a sample whenever the target-Hz schedule ticks.
-   */
   public maybeSample(
     nowMs: number,
     sceneId: SceneId,
+    dof: ArmDOF,
     controlMode: ControlMode,
     arms: ArmTelemetry[],
     objects: ObjectTelemetry[],
     recognizedDigits: { left: number | null; right: number | null },
-    captureRgb?: () => Uint8Array | null
+    taskEval: { reward: number; taskSuccess: boolean },
+    captureDualRgb?: () => { exterior: Uint8Array | null; wrist: Uint8Array | null }
   ): boolean {
     if (!this.recording) return false;
     const intervalMs = 1000 / this.targetHz;
     if (nowMs < this.nextSampleTimeMs) return false;
 
-    // Advance schedule deterministically without runaway catch-up bursts
     const dtMs = this.frames.length === 0 ? 0 : nowMs - this.lastSampleTimeMs;
     this.lastSampleTimeMs = nowMs;
     this.nextSampleTimeMs = Math.max(nowMs + intervalMs * 0.25, this.nextSampleTimeMs + intervalMs);
 
     const stepIndex = this.frames.length;
-    let imageRef: string | undefined;
+    const padIdx = String(stepIndex).padStart(6, '0');
+    let imageExteriorRef: string | undefined;
+    let imageWristRef: string | undefined;
 
-    if (this.includeImages && captureRgb) {
-      const jpgBytes = captureRgb();
-      if (jpgBytes && jpgBytes.length > 0) {
-        imageRef = `images/observation.images.top/frame_${String(stepIndex).padStart(6, '0')}.jpg`;
-        this.images.set(imageRef, jpgBytes);
+    if (this.includeImages && captureDualRgb) {
+      const { exterior, wrist } = captureDualRgb();
+      if (exterior && exterior.length > 0) {
+        imageExteriorRef = `images/observation.images.exterior/frame_${padIdx}.jpg`;
+        this.images.set(imageExteriorRef, exterior);
+      }
+      if (wrist && wrist.length > 0) {
+        imageWristRef = `images/observation.images.wrist/frame_${padIdx}.jpg`;
+        this.images.set(imageWristRef, wrist);
       }
     }
 
@@ -151,12 +159,16 @@ export class VLADataRecorder {
       timestampMs: Number((nowMs - this.startTimeMs).toFixed(3)),
       dtMs: Number(dtMs.toFixed(3)),
       sceneId,
+      dof,
       controlMode,
       languageInstruction: this.languageInstruction,
+      reward: taskEval.reward,
+      taskSuccess: taskEval.taskSuccess,
       arms,
       objects,
       recognizedDigits,
-      imageRef,
+      imageExteriorRef,
+      imageWristRef,
     });
 
     return true;
@@ -165,7 +177,7 @@ export class VLADataRecorder {
   public getStats(nowMs: number): RecorderStats {
     const durationSec =
       this.frames.length > 1
-        ? (this.frames[this.frames.length - 1].timestampMs) / 1000
+        ? this.frames[this.frames.length - 1].timestampMs / 1000
         : this.recording
           ? Math.max(0, (nowMs - this.startTimeMs) / 1000)
           : 0;
@@ -198,35 +210,44 @@ export class VLADataRecorder {
     const sceneMeta = SCENES.find((s) => s.id === this.sceneId);
     const armNames = first.arms.map((a) => a.id);
 
-    // State vector per arm: 6 q + 6 dq + 7 eePose + 1 gripper + N handJoints
+    // State per arm: dof q + dof dq + 7 eePose + 1 gripper + N handJoints
     const stateDim = first.arms.reduce(
-      (sum, a) => sum + 6 + 6 + 7 + 1 + a.handJoints.length,
+      (sum, a) => sum + a.jointPositions.length * 2 + 7 + 1 + a.handJoints.length,
       0
     );
-    // Action vector per arm: 6 targetQ + 1 gripperCmd + N handJoints
+    // Absolute joint action per arm: dof targetQ + 1 gripperCmd + N handJoints
     const actionDim = first.arms.reduce(
-      (sum, a) => sum + 6 + 1 + a.handJoints.length,
+      (sum, a) => sum + a.targetJointPositions.length + 1 + a.handJoints.length,
       0
     );
+    // Delta EE action per arm: [dx, dy, dz, droll, dpitch, dyaw, gripperCmd] = 7
+    const deltaActionDim = first.arms.length * 7;
+
+    const hasWrist = this.frames.some((f) => Boolean(f.imageWristRef));
 
     const meta: EpisodeMetadata = {
       episodeId: this.episodeId,
-      schemaVersion: 'webhand-vla-1.0',
+      schemaVersion: 'webhand-vla-2.0',
       format: this.format,
       sceneId: this.sceneId,
-      embodiment: sceneMeta?.embodiment ?? 'ur6_generic',
+      dof: this.dof,
+      embodiment: `${this.dof}dof_${sceneMeta?.embodimentPrefix ?? 'arm'}`,
       controlMode: this.controlMode,
       languageInstruction: this.languageInstruction || (sceneMeta?.defaultInstruction.en ?? ''),
       targetHz: this.targetHz,
       effectiveHz,
       totalSteps: this.frames.length,
       durationSec: Number(durationSec.toFixed(3)),
+      taskSuccess: this.frames.some((f) => f.taskSuccess),
+      finalReward: last.reward,
       createdAtIso: new Date().toISOString(),
       includeImages: this.images.size > 0,
+      includeWristImage: hasWrist,
       imageWidth: 320,
       imageHeight: 180,
       stateDim,
       actionDim,
+      deltaActionDim,
       armNames,
     };
 

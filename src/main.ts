@@ -1,6 +1,6 @@
 import './style.css';
 import { SCENES, t } from './i18n';
-import type { ControlMode, ExportFormat, Language, SceneId } from './types';
+import type { ArmDOF, ControlMode, ExportFormat, GraspPitchMode, Language, SceneId } from './types';
 import { SceneManager, type CameraPreset } from './scenes/SceneManager';
 import { HandTracker } from './core/handTracker';
 import { VLADataRecorder } from './data/dataRecorder';
@@ -36,6 +36,7 @@ class WebHandTeleopApp {
   private sceneTabsEl = byId<HTMLElement>('scene-tabs');
   private hudEmbodimentEl = byId<HTMLElement>('hud-embodiment');
   private hudFpsEl = byId<HTMLElement>('hud-fps');
+  private hudRewardBadgeEl = byId<HTMLElement>('hud-reward-badge');
   private hudRecBadgeEl = byId<HTMLElement>('hud-rec-badge');
   private hudSceneTipEl = byId<HTMLElement>('hud-scene-tip');
   private hudContextBarEl = byId<HTMLElement>('hud-context-bar');
@@ -62,9 +63,25 @@ class WebHandTeleopApp {
     this.bindUIEvents();
     this.bindViewportInteractions(viewport);
     this.applyLanguage();
-    const urlScene = new URLSearchParams(window.location.search).get('scene') as SceneId | null;
-    const validScene = SCENES.some((s) => s.id === urlScene) ? urlScene! : 'gripper-pick';
+
+    const params = new URLSearchParams(window.location.search);
+    const urlDof = Number(params.get('dof'));
+    if (urlDof === 5 || urlDof === 6 || urlDof === 7) {
+      this.setArmDof(urlDof);
+    }
+
+    const urlScene = params.get('scene') as SceneId | null;
+    const validScene = SCENES.some((s) => s.id === urlScene) ? urlScene! : 'kitchen-vla';
     this.selectScene(validScene);
+
+    const urlDigit = params.get('digit');
+    if (validScene === 'digit-studio' && urlDigit !== null) {
+      const d = Number(urlDigit);
+      if (!Number.isNaN(d) && d >= 0 && d <= 9) {
+        this.sceneManager.triggerDigit(d, true, true);
+      }
+    }
+
     this.startLoop();
   }
 
@@ -88,6 +105,13 @@ class WebHandTeleopApp {
     }
   }
 
+  private updateEmbodimentBadge(): void {
+    const meta = SCENES.find((s) => s.id === this.sceneManager.getSceneId());
+    if (!meta) return;
+    this.hudEmbodimentEl.textContent = `${this.sceneManager.getArmDof()}dof_${meta.embodimentPrefix}`;
+    this.hudRewardBadgeEl.classList.toggle('hidden', !meta.vlaReady);
+  }
+
   private selectScene(id: SceneId): void {
     if (this.recorder.isRecording()) {
       this.recorder.stop();
@@ -95,9 +119,9 @@ class WebHandTeleopApp {
     }
     this.sceneManager.loadScene(id);
     this.highlightActiveSceneTab();
+    this.updateEmbodimentBadge();
 
     const meta = SCENES.find((s) => s.id === id)!;
-    this.hudEmbodimentEl.textContent = meta.embodiment;
     this.hudSceneTipEl.textContent = meta.tip[this.lang];
 
     const instInput = byId<HTMLInputElement>('inp-instruction');
@@ -105,6 +129,23 @@ class WebHandTeleopApp {
     this.recorder.setLanguageInstruction(instInput.value);
 
     this.renderContextualBar();
+  }
+
+  private setArmDof(dof: ArmDOF): void {
+    if (this.recorder.isRecording()) {
+      this.recorder.stop();
+      this.syncRecordingButtons();
+    }
+    this.sceneManager.setArmDof(dof);
+    for (const btn of document.querySelectorAll<HTMLButtonElement>('#dof-selector .seg-btn')) {
+      btn.classList.toggle('active', Number(btn.dataset.dof) === dof);
+    }
+    this.updateEmbodimentBadge();
+    this.showToast(
+      this.lang === 'zh'
+        ? `已切换为 ${dof} 自由度机械臂${dof === 7 ? '（含大臂冗余自转关节 J3）' : ''}`
+        : `Switched to ${dof}-DOF manipulator${dof === 7 ? ' (with J3 upper-arm swivel)' : ''}`
+    );
   }
 
   private renderContextualBar(): void {
@@ -119,7 +160,7 @@ class WebHandTeleopApp {
         b.textContent = String(d);
         b.addEventListener('click', () => {
           this.sceneManager.setDigitAirWrite(false);
-          this.sceneManager.triggerDigit(d);
+          this.sceneManager.triggerDigit(d, true, true);
           this.updateActiveDigitButton(d);
         });
         this.hudContextBarEl.appendChild(b);
@@ -281,19 +322,40 @@ class WebHandTeleopApp {
   }
 
   private bindUIEvents(): void {
-    // Control mode switcher
     for (const btn of document.querySelectorAll<HTMLButtonElement>('#mode-selector .seg-btn')) {
       btn.addEventListener('click', () => {
-        const mode = btn.dataset.mode as ControlMode;
-        this.setControlMode(mode);
+        this.setControlMode(btn.dataset.mode as ControlMode);
       });
     }
 
-    // Quick camera & sidebar camera toggle
+    // 5 / 6 / 7 DOF switcher
+    for (const btn of document.querySelectorAll<HTMLButtonElement>('#dof-selector .seg-btn')) {
+      btn.addEventListener('click', () => {
+        this.setArmDof(Number(btn.dataset.dof) as ArmDOF);
+      });
+    }
+
+    // Grasp Pitch Mode (Adaptive vs Manual Tilt)
+    for (const btn of document.querySelectorAll<HTMLButtonElement>('#pitch-mode-selector .seg-btn')) {
+      btn.addEventListener('click', () => {
+        const mode = btn.dataset.pitchMode as GraspPitchMode;
+        this.sceneManager.setGraspPitchMode(mode);
+        for (const b of document.querySelectorAll<HTMLButtonElement>('#pitch-mode-selector .seg-btn')) {
+          b.classList.toggle('active', b === btn);
+        }
+        byId('row-manual-pitch').classList.toggle('hidden', mode !== 'manual');
+      });
+    }
+
+    byId<HTMLInputElement>('rng-pitch-deg').addEventListener('input', (e) => {
+      const deg = Number((e.target as HTMLInputElement).value);
+      byId('val-pitch-deg').textContent = `${deg}°`;
+      this.sceneManager.setManualPitchDeg(deg);
+    });
+
     byId('btn-quick-cam').addEventListener('click', () => void this.toggleCamera());
     byId('btn-cam-toggle').addEventListener('click', () => void this.toggleCamera());
 
-    // Recenter & reset
     byId('btn-recenter').addEventListener('click', () => {
       this.tracker.recenter();
       this.showToast(this.lang === 'zh' ? '已将当前手掌位置校准为工作空间中心' : 'Workspace center calibrated');
@@ -303,14 +365,12 @@ class WebHandTeleopApp {
       this.showToast(this.lang === 'zh' ? '场景工件与轨迹已重置' : 'Scene reset');
     });
 
-    // Camera view presets
     for (const btn of document.querySelectorAll<HTMLButtonElement>('[data-cam]')) {
       btn.addEventListener('click', () => {
         this.sceneManager.setCameraPreset(btn.dataset.cam as CameraPreset);
       });
     }
 
-    // Sidebar toggle & language toggle
     byId('btn-toggle-sidebar').addEventListener('click', () => {
       byId('sidebar').classList.toggle('collapsed');
       setTimeout(() => window.dispatchEvent(new Event('resize')), 220);
@@ -321,7 +381,6 @@ class WebHandTeleopApp {
       this.applyLanguage();
     });
 
-    // Mirror, smoothing, workspace gain
     byId<HTMLInputElement>('chk-mirror').addEventListener('change', (e) => {
       const checked = (e.target as HTMLInputElement).checked;
       this.tracker.mirrored = checked;
@@ -340,7 +399,6 @@ class WebHandTeleopApp {
       this.tracker.workspaceGain = v;
     });
 
-    // VLA Recorder settings
     byId<HTMLInputElement>('inp-instruction').addEventListener('input', (e) => {
       this.recorder.setLanguageInstruction((e.target as HTMLInputElement).value);
     });
@@ -370,7 +428,6 @@ class WebHandTeleopApp {
       this.recorder.setIncludeImages((e.target as HTMLInputElement).checked);
     });
 
-    // Local Save Folder Picker (File System Access API)
     byId('btn-pick-folder').addEventListener('click', async () => {
       if (!supportsDirectoryPicker()) {
         this.showToast(
@@ -392,20 +449,20 @@ class WebHandTeleopApp {
       }
     });
 
-    // Start/Stop Recording
     byId('btn-rec-toggle').addEventListener('click', () => {
       if (this.recorder.isRecording()) {
         this.recorder.stop();
         this.syncRecordingButtons();
         this.showToast(
           this.lang === 'zh'
-            ? '录制已停止，点击「保存数据」即可导出 VLA 训练集文件'
-            : 'Recording stopped. Click Save Episode to export.'
+            ? '录制已停止，点击「保存数据文件」导出双视角 VLA 训练集'
+            : 'Recording stopped. Click Save Episode to export VLA dataset.'
         );
       } else {
         const inst = byId<HTMLInputElement>('inp-instruction').value;
         this.recorder.start(
           this.sceneManager.getSceneId(),
+          this.sceneManager.getArmDof(),
           this.controlMode,
           inst,
           performance.now()
@@ -414,7 +471,6 @@ class WebHandTeleopApp {
       }
     });
 
-    // Export Recorded Episode
     byId('btn-export').addEventListener('click', async () => {
       const ep = this.recorder.buildEpisode();
       if (!ep) return;
@@ -422,8 +478,12 @@ class WebHandTeleopApp {
       const res = await exportEpisode(ep, fmt, this.saveDirHandle);
       const kb = (res.byteLength / 1024).toFixed(1);
       const where = res.savedToFolder
-        ? (this.lang === 'zh' ? `目录 [${res.savedToFolder}]` : `folder [${res.savedToFolder}]`)
-        : (this.lang === 'zh' ? '默认下载目录' : 'Downloads');
+        ? this.lang === 'zh'
+          ? `目录 [${res.savedToFolder}]`
+          : `folder [${res.savedToFolder}]`
+        : this.lang === 'zh'
+          ? '默认下载目录'
+          : 'Downloads';
       this.showToast(
         this.lang === 'zh'
           ? `已保存 ${res.filename} (${kb} KB) 到 ${where}`
@@ -436,7 +496,6 @@ class WebHandTeleopApp {
       this.syncRecordingButtons();
     });
 
-    // Keyboard shortcuts
     window.addEventListener('keydown', (e) => {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
       if (e.code === 'Space') {
@@ -445,11 +504,19 @@ class WebHandTeleopApp {
       } else if (e.key === 'r' || e.key === 'R') {
         this.tracker.recenter();
         this.showToast(this.lang === 'zh' ? '已校准中心位置' : 'Recentered');
-      } else if (this.sceneManager.getSceneId() === 'digit-studio' && e.key >= '0' && e.key <= '9') {
+      } else if (
+        this.sceneManager.getSceneId() === 'digit-studio' &&
+        e.key >= '0' &&
+        e.key <= '9'
+      ) {
         this.sceneManager.setDigitAirWrite(false);
-        this.sceneManager.triggerDigit(Number(e.key));
+        this.sceneManager.triggerDigit(Number(e.key), true, true);
         this.updateActiveDigitButton(Number(e.key));
-      } else if (e.key >= '1' && e.key <= '5' && this.sceneManager.getSceneId() !== 'digit-studio') {
+      } else if (
+        e.key >= '1' &&
+        e.key <= '7' &&
+        this.sceneManager.getSceneId() !== 'digit-studio'
+      ) {
         const idx = Number(e.key) - 1;
         if (SCENES[idx]) this.selectScene(SCENES[idx].id);
       }
@@ -493,6 +560,11 @@ class WebHandTeleopApp {
     byId('btn-mode-webcam').textContent = t('modeWebcam', l);
     byId('btn-mode-mouse').textContent = t('modeMouse', l);
     byId('btn-mode-demo').textContent = t('modeDemo', l);
+    byId('lbl-arm-dof').textContent = t('armDofLabel', l);
+    byId('lbl-grasp-angle').textContent = t('graspAngleLabel', l);
+    byId('btn-pitch-auto').textContent = t('pitchAuto', l);
+    byId('btn-pitch-manual').textContent = t('pitchManual', l);
+    byId('lbl-pitch-slider').textContent = t('pitchSlider', l);
     byId('btn-recenter').textContent = `${t('recenter', l)} (R)`;
     byId('btn-reset-scene').textContent = t('resetScene', l);
     byId('lbl-mirror').textContent = t('mirrorCam', l);
@@ -534,15 +606,18 @@ class WebHandTeleopApp {
   }
 
   private updateHudAndTelemetry(nowMs: number, activeDigit: number | null): void {
-    // Render FPS
     this.hudFpsEl.textContent = `${this.renderFps} FPS`;
+
+    const evalRes = this.sceneManager.getTaskRewardAndSuccess();
+    this.hudRewardBadgeEl.textContent = evalRes.taskSuccess
+      ? `R: ${evalRes.reward.toFixed(2)} · SUCCESS`
+      : `R: ${evalRes.reward.toFixed(2)}`;
 
     const trackerStatus = this.tracker.getStatus();
     byId('tracker-fps-label').textContent = trackerStatus.cameraActive
       ? `CV: ${trackerStatus.fps} Hz`
       : `Mode: ${this.controlMode.toUpperCase()}`;
 
-    // Hand pills
     const hands = this.tracker.getHands();
     const updatePill = (
       el: HTMLElement,
@@ -565,7 +640,6 @@ class WebHandTeleopApp {
       this.updateActiveDigitButton(activeDigit);
     }
 
-    // Recorder stats
     const recStats = this.recorder.getStats(nowMs);
     byId('vla-ep-id').textContent = recStats.episodeId;
     byId('stat-frames').textContent = String(recStats.frameCount);
@@ -576,29 +650,28 @@ class WebHandTeleopApp {
       this.hudRecBadgeEl.textContent = `● REC ${recStats.frameCount}f · ${recStats.effectiveHz.toFixed(0)}Hz`;
     }
 
-    // Kinematics telemetry cards
     const arms = this.sceneManager.getArmTelemetries();
+    const dof = this.sceneManager.getArmDof();
     this.telemetryArmCountEl.textContent = `${arms.length} Arm${arms.length > 1 ? 's' : ''} · ${
-      arms[0]?.handJoints.length ? '6+16 DOF' : '6-DOF'
+      arms[0]?.handJoints.length ? `${dof}+16 DOF` : `${dof}-DOF`
     }`;
 
     this.telemetryBodyEl.innerHTML = arms
       .map((a) => {
-        const deg = a.jointPositions.map((r) => `${((r * 180) / Math.PI).toFixed(0)}°`);
+        const degCells = a.jointPositions
+          .map((r, i) => `<span>J${i + 1} ${((r * 180) / Math.PI).toFixed(0)}°</span>`)
+          .join('');
         return `
         <div class="arm-telem-card">
           <div class="arm-telem-head">
-            <span>ARM [${a.id.toUpperCase()}]</span>
+            <span>ARM [${a.id.toUpperCase()} · ${a.dof}DOF]</span>
             <span>${a.isGrasping ? '● GRASP' : `GRIP ${(a.gripperState * 100).toFixed(0)}%`}</span>
           </div>
           <div class="arm-telem-row">
             <span>TCP (m)</span>
             <span>${a.eePosition.x.toFixed(3)}, ${a.eePosition.y.toFixed(3)}, ${a.eePosition.z.toFixed(3)}</span>
           </div>
-          <div class="joints-grid">
-            <span>J1 ${deg[0]}</span><span>J2 ${deg[1]}</span><span>J3 ${deg[2]}</span>
-            <span>J4 ${deg[3]}</span><span>J5 ${deg[4]}</span><span>J6 ${deg[5]}</span>
-          </div>
+          <div class="joints-grid">${degCells}</div>
         </div>`;
       })
       .join('');
@@ -628,15 +701,17 @@ class WebHandTeleopApp {
         this.recorder.maybeSample(
           nowMs,
           this.sceneManager.getSceneId(),
+          this.sceneManager.getArmDof(),
           this.controlMode,
           this.sceneManager.getArmTelemetries(),
           this.sceneManager.getObjectTelemetries(),
           { left: hands.left.digit, right: hands.right.digit },
-          () => this.sceneManager.captureRgbObservationBytes()
+          this.sceneManager.getTaskRewardAndSuccess(),
+          () => this.sceneManager.captureDualRgbObservations()
         );
       }
 
-      if (nowMs - this.uiThrottleMs >= 90) {
+      if (nowMs - this.uiThrottleMs >= 110) {
         this.uiThrottleMs = nowMs;
         this.updateHudAndTelemetry(nowMs, activeDigit);
       }
