@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { ObjectTelemetry } from '../types';
+import { TablePhysics, loadPhysics } from './dynamics';
 import type { RobotArm } from './RobotArm';
 
 export type PropShape =
@@ -37,6 +38,10 @@ export interface GraspableObject {
   localOffset: THREE.Vector3;
   inTargetZone: boolean;
   requiresBimanual?: boolean;
+  onBelt?: boolean;
+  delivered?: boolean;
+  lifted?: boolean;
+  settled?: number;
 }
 
 export interface TargetZone {
@@ -93,14 +98,37 @@ export class WorkspaceObjectManager {
   private readonly tmpMid = new THREE.Vector3();
   private readonly tmpDir = new THREE.Vector3();
 
+  private engine?: Awaited<ReturnType<typeof loadPhysics>>;
+  private physics?: TablePhysics;
+  public realistic = false;
+  public relay = false;
+  public stacking = false;
+  private request = 0;
+  public async usePhysics(on: boolean) {
+    const req = ++this.request;
+    const engine = on ? await loadPhysics() : undefined;
+    if (req !== this.request) return;
+    this.engine = engine;
+    this.realistic = on;
+    this.resetPhysics();
+  }
+  public resetPhysics() {
+    this.physics?.dispose();
+    this.physics = undefined;
+  }
   public clear(): void {
+    this.resetPhysics();
     disposeObject3D(this.group);
     this.group.clear();
     this.objects = [];
     this.zones = [];
   }
 
-  private buildPropMesh(shape: PropShape, color: number, s: number): {
+  private buildPropMesh(
+    shape: PropShape,
+    color: number,
+    s: number,
+  ): {
     node: THREE.Object3D;
     halfHeight: number;
     graspRadius: number;
@@ -110,10 +138,7 @@ export class WorkspaceObjectManager {
 
     if (shape === 'carrot') {
       const g = new THREE.Group();
-      const body = new THREE.Mesh(
-        new THREE.ConeGeometry(0.024, 0.145, 16),
-        stdMat(0xf97316, 0.55, 0.05)
-      );
+      const body = new THREE.Mesh(new THREE.ConeGeometry(0.024, 0.145, 16), stdMat(0xf97316, 0.55, 0.05));
       body.rotation.z = -Math.PI / 2;
       body.castShadow = true;
       g.add(body);
@@ -129,17 +154,11 @@ export class WorkspaceObjectManager {
 
     if (shape === 'tomato') {
       const g = new THREE.Group();
-      const body = new THREE.Mesh(
-        new THREE.SphereGeometry(0.036, 22, 18),
-        stdMat(0xdc2626, 0.28, 0.05)
-      );
+      const body = new THREE.Mesh(new THREE.SphereGeometry(0.036, 22, 18), stdMat(0xdc2626, 0.28, 0.05));
       body.scale.set(1.05, 0.86, 1.05);
       body.castShadow = true;
       g.add(body);
-      const stem = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.004, 0.006, 0.016, 8),
-        stdMat(0x15803d, 0.7, 0.02)
-      );
+      const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.004, 0.006, 0.016, 8), stdMat(0x15803d, 0.7, 0.02));
       stem.position.y = 0.032;
       g.add(stem);
       return { node: g, halfHeight: 0.031, graspRadius: 0.09 };
@@ -147,17 +166,11 @@ export class WorkspaceObjectManager {
 
     if (shape === 'pepper') {
       const g = new THREE.Group();
-      const body = new THREE.Mesh(
-        new THREE.CapsuleGeometry(0.024, 0.078, 8, 16),
-        stdMat(0x16a34a, 0.32, 0.05)
-      );
+      const body = new THREE.Mesh(new THREE.CapsuleGeometry(0.024, 0.078, 8, 16), stdMat(0x16a34a, 0.32, 0.05));
       body.rotation.z = Math.PI / 2;
       body.castShadow = true;
       g.add(body);
-      const stem = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.004, 0.005, 0.022, 8),
-        stdMat(0x14532d, 0.7, 0.02)
-      );
+      const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.004, 0.005, 0.022, 8), stdMat(0x14532d, 0.7, 0.02));
       stem.position.set(-0.066, 0.004, 0);
       stem.rotation.z = 1.25;
       g.add(stem);
@@ -172,14 +185,11 @@ export class WorkspaceObjectManager {
       g.add(body);
       const coffee = new THREE.Mesh(
         new THREE.CylinderGeometry(0.033, 0.033, 0.004, 18),
-        stdMat(0x3b1f0e, 0.18, 0.1)
+        stdMat(0x3b1f0e, 0.18, 0.1),
       );
       coffee.position.y = 0.041;
       g.add(coffee);
-      const handle = new THREE.Mesh(
-        new THREE.TorusGeometry(0.024, 0.0065, 10, 18, Math.PI),
-        cupMat
-      );
+      const handle = new THREE.Mesh(new THREE.TorusGeometry(0.024, 0.0065, 10, 18, Math.PI), cupMat);
       handle.rotation.z = -Math.PI / 2;
       handle.position.set(0.036, 0, 0);
       handle.castShadow = true;
@@ -203,15 +213,12 @@ export class WorkspaceObjectManager {
 
     if (shape === 'mouse') {
       const g = new THREE.Group();
-      const body = new THREE.Mesh(
-        new THREE.SphereGeometry(0.036, 20, 14),
-        stdMat(color, 0.34, 0.15)
-      );
+      const body = new THREE.Mesh(new THREE.SphereGeometry(0.036, 20, 14), stdMat(color, 0.34, 0.15));
       body.scale.set(0.88, 0.56, 1.42);
       body.castShadow = true;
       const wheel = new THREE.Mesh(
         new THREE.CylinderGeometry(0.006, 0.006, 0.012, 12),
-        stdMat(0x0f172a, 0.6, 0.2)
+        stdMat(0x0f172a, 0.6, 0.2),
       );
       wheel.rotation.z = Math.PI / 2;
       wheel.position.set(0, 0.016, -0.02);
@@ -223,14 +230,11 @@ export class WorkspaceObjectManager {
       const g = new THREE.Group();
       const barrel = new THREE.Mesh(
         new THREE.CylinderGeometry(0.007, 0.007, 0.135, 14),
-        stdMat(color, 0.32, 0.35)
+        stdMat(color, 0.32, 0.35),
       );
       barrel.rotation.z = Math.PI / 2;
       barrel.castShadow = true;
-      const tip = new THREE.Mesh(
-        new THREE.ConeGeometry(0.007, 0.02, 12),
-        stdMat(0xe2e8f0, 0.25, 0.85)
-      );
+      const tip = new THREE.Mesh(new THREE.ConeGeometry(0.007, 0.02, 12), stdMat(0xe2e8f0, 0.25, 0.85));
       tip.rotation.z = -Math.PI / 2;
       tip.position.x = 0.077;
       g.add(barrel, tip);
@@ -239,15 +243,9 @@ export class WorkspaceObjectManager {
 
     if (shape === 'notebook') {
       const g = new THREE.Group();
-      const cover = new THREE.Mesh(
-        new THREE.BoxGeometry(0.13, 0.018, 0.175),
-        stdMat(color, 0.58, 0.06)
-      );
+      const cover = new THREE.Mesh(new THREE.BoxGeometry(0.13, 0.018, 0.175), stdMat(color, 0.58, 0.06));
       cover.castShadow = true;
-      const pages = new THREE.Mesh(
-        new THREE.BoxGeometry(0.122, 0.014, 0.168),
-        stdMat(0xfef3c7, 0.85, 0.0)
-      );
+      const pages = new THREE.Mesh(new THREE.BoxGeometry(0.122, 0.014, 0.168), stdMat(0xfef3c7, 0.85, 0.0));
       pages.position.x = 0.004;
       g.add(cover, pages);
       return { node: g, halfHeight: 0.01, graspRadius: 0.105 };
@@ -259,10 +257,7 @@ export class WorkspaceObjectManager {
       const disc = new THREE.Mesh(new THREE.CylinderGeometry(0.044, 0.044, 0.024, 24), steel);
       disc.castShadow = true;
       g.add(disc);
-      const hub = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.016, 0.016, 0.032, 16),
-        stdMat(0x1e293b, 0.35, 0.7)
-      );
+      const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.016, 0.032, 16), stdMat(0x1e293b, 0.35, 0.7));
       g.add(hub);
       for (let i = 0; i < 10; i++) {
         const a = (i / 10) * Math.PI * 2;
@@ -280,10 +275,7 @@ export class WorkspaceObjectManager {
       const brass = stdMat(0xd97706, 0.25, 0.85);
       const body = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 0.092, 18), brass);
       body.castShadow = true;
-      const cap = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.026, 0.026, 0.016, 6),
-        stdMat(0xf59e0b, 0.25, 0.82)
-      );
+      const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.026, 0.026, 0.016, 6), stdMat(0xf59e0b, 0.25, 0.82));
       cap.position.y = 0.044;
       cap.castShadow = true;
       g.add(body, cap);
@@ -292,19 +284,16 @@ export class WorkspaceObjectManager {
 
     if (shape === 'battery') {
       const g = new THREE.Group();
-      const cell = new THREE.Mesh(
-        new THREE.BoxGeometry(0.092, 0.056, 0.042),
-        stdMat(0x0284c7, 0.32, 0.45)
-      );
+      const cell = new THREE.Mesh(new THREE.BoxGeometry(0.092, 0.056, 0.042), stdMat(0x0284c7, 0.32, 0.45));
       cell.castShadow = true;
       const termPos = new THREE.Mesh(
         new THREE.CylinderGeometry(0.007, 0.007, 0.012, 12),
-        stdMat(0xef4444, 0.3, 0.6)
+        stdMat(0xef4444, 0.3, 0.6),
       );
       termPos.position.set(-0.024, 0.032, 0);
       const termNeg = new THREE.Mesh(
         new THREE.CylinderGeometry(0.007, 0.007, 0.012, 12),
-        stdMat(0x94a3b8, 0.25, 0.85)
+        stdMat(0x94a3b8, 0.25, 0.85),
       );
       termNeg.position.set(0.024, 0.032, 0);
       g.add(cell, termPos, termNeg);
@@ -313,20 +302,11 @@ export class WorkspaceObjectManager {
 
     if (shape === 'pcb') {
       const g = new THREE.Group();
-      const board = new THREE.Mesh(
-        new THREE.BoxGeometry(0.095, 0.008, 0.072),
-        stdMat(0x15803d, 0.45, 0.22)
-      );
+      const board = new THREE.Mesh(new THREE.BoxGeometry(0.095, 0.008, 0.072), stdMat(0x15803d, 0.45, 0.22));
       board.castShadow = true;
-      const ic = new THREE.Mesh(
-        new THREE.BoxGeometry(0.028, 0.008, 0.028),
-        stdMat(0x0f172a, 0.4, 0.35)
-      );
+      const ic = new THREE.Mesh(new THREE.BoxGeometry(0.028, 0.008, 0.028), stdMat(0x0f172a, 0.4, 0.35));
       ic.position.set(-0.01, 0.007, 0);
-      const pins = new THREE.Mesh(
-        new THREE.BoxGeometry(0.012, 0.01, 0.05),
-        stdMat(0xfacc15, 0.22, 0.9)
-      );
+      const pins = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.01, 0.05), stdMat(0xfacc15, 0.22, 0.9));
       pins.position.set(0.034, 0.007, 0);
       g.add(board, ic, pins);
       return { node: g, halfHeight: 0.008, graspRadius: 0.095 };
@@ -337,18 +317,15 @@ export class WorkspaceObjectManager {
       const g = new THREE.Group();
       const topHalf = new THREE.Mesh(
         new THREE.SphereGeometry(0.038, 20, 14, 0, Math.PI * 2, 0, Math.PI / 2),
-        stdMat(color, 0.18, 0.12)
+        stdMat(color, 0.18, 0.12),
       );
       topHalf.castShadow = true;
       const botHalf = new THREE.Mesh(
         new THREE.SphereGeometry(0.038, 20, 14, 0, Math.PI * 2, Math.PI / 2, Math.PI / 2),
-        stdMat(0xf8fafc, 0.22, 0.08)
+        stdMat(0xf8fafc, 0.22, 0.08),
       );
       botHalf.castShadow = true;
-      const seam = new THREE.Mesh(
-        new THREE.TorusGeometry(0.0385, 0.003, 8, 24),
-        stdMat(0xfef08a, 0.3, 0.5)
-      );
+      const seam = new THREE.Mesh(new THREE.TorusGeometry(0.0385, 0.003, 8, 24), stdMat(0xfef08a, 0.3, 0.5));
       seam.rotation.x = Math.PI / 2;
       g.add(topHalf, botHalf, seam);
       return { node: g, halfHeight: 0.038, graspRadius: 0.095 };
@@ -369,17 +346,30 @@ export class WorkspaceObjectManager {
       const cup = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.014, 0.052, 18), gold);
       cup.position.y = 0.01;
       cup.castShadow = true;
-      const orb = new THREE.Mesh(new THREE.OctahedronGeometry(0.02, 0), gold);
+      const star = new THREE.Shape();
+      for (let i = 0; i < 10; i++) {
+        const angle = Math.PI / 2 + (i * Math.PI) / 5,
+          r = i % 2 ? 0.018 : 0.035;
+        star[i ? 'lineTo' : 'moveTo'](r * Math.cos(angle), r * Math.sin(angle));
+      }
+      star.closePath();
+      const orb = new THREE.Mesh(
+        new THREE.ExtrudeGeometry(star, {
+          depth: 0.012,
+          bevelThickness: 0.003,
+          bevelSize: 0.003,
+          bevelSegments: 2,
+        }),
+        new THREE.MeshStandardMaterial({ color: 0xffed75, emissive: 0xffa400, emissiveIntensity: 0.88 }),
+      );
+      orb.rotation.x = -0.45;
       orb.position.y = 0.048;
       g.add(base, cup, orb);
       return { node: g, halfHeight: 0.035, graspRadius: 0.1 };
     }
 
     if (shape === 'bar') {
-      const bar = new THREE.Mesh(
-        new THREE.BoxGeometry(0.44, 0.044, 0.044),
-        stdMat(color, 0.35, 0.25)
-      );
+      const bar = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.044, 0.044), stdMat(color, 0.35, 0.25));
       bar.castShadow = true;
       bar.receiveShadow = true;
       const markerMat = new THREE.MeshStandardMaterial({
@@ -431,7 +421,7 @@ export class WorkspaceObjectManager {
     const initPos = new THREE.Vector3(
       opts.position[0],
       Math.max(this.tableY + halfHeight, opts.position[1]),
-      opts.position[2]
+      opts.position[2],
     );
     const initRot = new THREE.Euler(0, opts.rotationY ?? 0, 0);
     node.position.copy(initPos);
@@ -498,7 +488,7 @@ export class WorkspaceObjectManager {
           color: 0xf1f5f9,
           roughness: 0.2,
           side: THREE.DoubleSide,
-        })
+        }),
       );
       wall.position.y = 0.025;
       const glow = new THREE.Mesh(new THREE.TorusGeometry(r * 0.94, 0.004, 8, 32), ringMat);
@@ -510,7 +500,7 @@ export class WorkspaceObjectManager {
       const r = Math.min(opts.width, opts.depth) * 0.45;
       const cork = new THREE.Mesh(
         new THREE.CylinderGeometry(r, r, 0.008, 28),
-        new THREE.MeshStandardMaterial({ color: 0xb47b47, roughness: 0.88 })
+        new THREE.MeshStandardMaterial({ color: 0xb47b47, roughness: 0.88 }),
       );
       cork.position.y = 0.004;
       cork.receiveShadow = true;
@@ -522,20 +512,17 @@ export class WorkspaceObjectManager {
       // CNC aluminum assembly fixture plate
       const plate = new THREE.Mesh(
         new THREE.BoxGeometry(opts.width, 0.014, opts.depth),
-        new THREE.MeshStandardMaterial({ color: 0x94a3b8, metalness: 0.78, roughness: 0.28 })
+        new THREE.MeshStandardMaterial({ color: 0x94a3b8, metalness: 0.78, roughness: 0.28 }),
       );
       plate.position.y = 0.007;
       plate.receiveShadow = true;
-      const border = new THREE.Mesh(
-        new THREE.BoxGeometry(opts.width + 0.012, 0.006, opts.depth + 0.012),
-        ringMat
-      );
+      const border = new THREE.Mesh(new THREE.BoxGeometry(opts.width + 0.012, 0.006, opts.depth + 0.012), ringMat);
       border.position.y = 0.003;
       zoneGroup.add(border, plate);
     } else {
       const pad = new THREE.Mesh(
         new THREE.PlaneGeometry(opts.width, opts.depth),
-        new THREE.MeshStandardMaterial({ color, transparent: true, opacity: 0.16, roughness: 0.6 })
+        new THREE.MeshStandardMaterial({ color, transparent: true, opacity: 0.16, roughness: 0.6 }),
       );
       pad.rotation.x = -Math.PI / 2;
       pad.receiveShadow = true;
@@ -567,6 +554,7 @@ export class WorkspaceObjectManager {
   }
 
   public resetObjects(): void {
+    this.resetPhysics();
     for (const obj of this.objects) {
       obj.mesh.position.copy(obj.initialPos);
       obj.mesh.rotation.copy(obj.initialRot);
@@ -574,6 +562,10 @@ export class WorkspaceObjectManager {
       obj.graspedBy = null;
       obj.graspedBySecond = null;
       obj.inTargetZone = false;
+      obj.onBelt = false;
+      obj.delivered = false;
+      obj.settled = 0;
+      obj.lifted = false;
     }
   }
 
@@ -581,20 +573,22 @@ export class WorkspaceObjectManager {
    * Domain Randomization for VLA data collection: perturbs non-bimanual object positions
    * and yaw rotations inside a collision-safe tabletop radius so policies generalize.
    */
-  public randomizeLayout(jitterXY = 0.065): void {
+  public randomizeLayout(jitterXY = 0.065, random = Math.random): void {
     this.resetObjects();
     for (const obj of this.objects) {
       if (obj.requiresBimanual) continue;
-      const dx = (Math.random() * 2 - 1) * jitterXY;
-      const dz = (Math.random() * 2 - 1) * jitterXY;
+      const dx = (random() * 2 - 1) * jitterXY;
+      const dz = (random() * 2 - 1) * jitterXY;
       obj.mesh.position.x = Math.max(-0.48, Math.min(0.18, obj.initialPos.x + dx));
       obj.mesh.position.z = Math.max(0.1, Math.min(0.46, obj.initialPos.z + dz));
-      obj.mesh.rotation.y = obj.initialRot.y + (Math.random() * 2 - 1) * 0.85;
+      obj.mesh.rotation.y = obj.initialRot.y + (random() * 2 - 1) * 0.85;
     }
   }
 
   public update(arms: RobotArm[], dt: number): WorkspaceUpdateEvents {
     const safeDt = Math.max(1e-4, Math.min(0.05, dt));
+    if (this.engine && !this.physics && this.objects.length)
+      this.physics = new TablePhysics(this.engine, this.objects);
     const graspCloseThresh = 0.52;
     const graspReleaseThresh = 0.36;
 
@@ -647,15 +641,41 @@ export class WorkspaceObjectManager {
               bestObj = obj;
             }
           } else {
-            if (obj.graspedBy !== null) continue;
+            if (obj.graspedBy !== null) {
+              if (
+                this.relay &&
+                arm.id === 'right' &&
+                obj.graspedBy.id === 'left' &&
+                obj.mesh.position.y > 0.105 &&
+                tcp.distanceTo(obj.mesh.position) < 0.095 &&
+                closure >= graspCloseThresh
+              ) {
+                obj.graspedBy.setGraspState(false, null);
+                obj.graspedBy = arm;
+                obj.delivered = true;
+                obj.localOffset.set(0, 0, 0);
+                arm.setGraspState(true, obj.id);
+                graspedEvent = true;
+                heldObj = obj;
+                break;
+              }
+              continue;
+            }
+            if (this.relay && !obj.delivered && arm.id !== 'left') continue;
             const d = tcp.distanceTo(obj.mesh.position);
-            if (d < obj.graspRadius && d < bestDist) {
+            const radius = this.realistic ? Math.min(0.052, obj.graspRadius) : obj.graspRadius;
+            if (
+              d < radius &&
+              d < bestDist &&
+              (!this.realistic || arm.straddles(obj.mesh.position, obj.halfHeight))
+            ) {
               bestDist = d;
               bestObj = obj;
             }
           }
         }
 
+        if (heldObj) continue;
         if (bestObj) {
           lockedArmIds.add(arm.id);
           if (bestDist < bestLockDist) {
@@ -665,7 +685,9 @@ export class WorkspaceObjectManager {
           if (closure >= graspCloseThresh) {
             if (!bestObj.graspedBy) {
               bestObj.graspedBy = arm;
+              bestObj.onBelt = false;
               bestObj.localOffset.copy(bestObj.mesh.position).sub(tcp);
+              if (this.stacking || this.relay) bestObj.localOffset.set(0, 0, 0);
               if (bestObj.localOffset.length() > 0.045) {
                 bestObj.localOffset.setLength(0.025);
               }
@@ -709,7 +731,7 @@ export class WorkspaceObjectManager {
         obj.graspedBy.getTcpWorldPosition(this.tmpA);
         obj.mesh.position.x = THREE.MathUtils.lerp(obj.mesh.position.x, this.tmpA.x, 0.08);
         obj.mesh.position.y = this.tableY + obj.halfHeight;
-      } else {
+      } else if (!this.physics && !obj.onBelt) {
         if (obj.mesh.position.y > this.tableY + obj.halfHeight + 1e-4) {
           obj.velocity.y += this.gravity * safeDt;
           obj.mesh.position.addScaledVector(obj.velocity, safeDt);
@@ -723,13 +745,14 @@ export class WorkspaceObjectManager {
       }
     }
 
+    this.physics?.step(safeDt);
     for (const zone of this.zones) {
       let countInZone = 0;
       for (const obj of this.objects) {
         const inside =
           Math.abs(obj.mesh.position.x - zone.center.x) <= zone.halfSize.x &&
           Math.abs(obj.mesh.position.z - zone.center.z) <= zone.halfSize.y &&
-          obj.mesh.position.y <= this.tableY + obj.halfHeight + 0.08;
+          obj.mesh.position.y <= this.tableY + obj.halfHeight + (this.stacking ? 0.52 : 0.08);
         if (inside) countInZone++;
       }
       zone.ringMat.emissiveIntensity = countInZone > 0 ? 1.5 : 0.3;
@@ -737,12 +760,17 @@ export class WorkspaceObjectManager {
 
     for (const obj of this.objects) {
       const wasIn = obj.inTargetZone;
-      obj.inTargetZone = this.zones.some(
-        (z) =>
-          Math.abs(obj.mesh.position.x - z.center.x) <= z.halfSize.x &&
-          Math.abs(obj.mesh.position.z - z.center.z) <= z.halfSize.y &&
-          obj.mesh.position.y <= this.tableY + obj.halfHeight + 0.08
-      );
+      if (obj.graspedBy && obj.mesh.position.y > 0.08) obj.lifted = true;
+      const stable = !obj.graspedBy && !obj.onBelt && obj.velocity.length() < 0.045;
+      obj.settled = stable ? (obj.settled ?? 0) + safeDt : 0;
+      obj.inTargetZone =
+        obj.settled >= 0.2 &&
+        this.zones.some(
+          (z) =>
+            Math.abs(obj.mesh.position.x - z.center.x) <= z.halfSize.x &&
+            Math.abs(obj.mesh.position.z - z.center.z) <= z.halfSize.y &&
+            obj.mesh.position.y <= this.tableY + obj.halfHeight + (this.stacking ? 0.52 : 0.08),
+        );
       if (!wasIn && obj.inTargetZone && !obj.graspedBy) {
         newlyPlacedInZone = true;
       }
@@ -764,7 +792,7 @@ export class WorkspaceObjectManager {
     const placed = this.objects.filter((o) => o.inTargetZone).length;
     const grasped = this.objects.some((o) => o.graspedBy !== null);
     const reward = Number(
-      Math.min(1, placed / Math.max(1, Math.min(2, this.objects.length)) + (grasped ? 0.15 : 0)).toFixed(3)
+      Math.min(1, placed / Math.max(1, Math.min(2, this.objects.length)) + (grasped ? 0.15 : 0)).toFixed(3),
     );
     return { reward, taskSuccess: placed >= 1 };
   }

@@ -1,4 +1,8 @@
 import * as THREE from 'three';
+import { buildCabinet } from './cabinet';
+import { Arena, games, makeCourse, seeded } from './arena';
+import type { Profile } from '../core/motion';
+import { CaptureRig } from '../data/capture';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import type {
   ArmDOF,
@@ -19,11 +23,7 @@ import { RobotArm } from '../robotics/RobotArm';
 import { WorkspaceObjectManager, disposeObject3D } from '../robotics/WorkspaceObjects';
 import { InteractivePiano, KitchenArticulatedUnit } from '../robotics/ArticulatedFixtures';
 import { TactileSfx } from '../core/sfx';
-import {
-  DIGIT_FINGER_PRESETS,
-  DIGIT_MULTI_STROKES,
-  createNeutralFingers,
-} from '../core/gestureRecognition';
+import { DIGIT_FINGER_PRESETS, DIGIT_MULTI_STROKES, createNeutralFingers } from '../core/gestureRecognition';
 import { clamp, lerp } from '../core/filters';
 
 export type CameraPreset = 'iso' | 'front' | 'top' | 'side';
@@ -174,8 +174,8 @@ export class SceneManager {
   private envGroup = new THREE.Group();
   private sceneGroup = new THREE.Group();
   private digitStrokeGroup = new THREE.Group();
-  private arms: RobotArm[] = [];
-  private objects = new WorkspaceObjectManager();
+  public arms: RobotArm[] = [];
+  public objects = new WorkspaceObjectManager();
   private kitchenUnit: KitchenArticulatedUnit | null = null;
   private pianoUnit: InteractivePiano | null = null;
   private trails: TrailRibbon[] = [];
@@ -202,12 +202,97 @@ export class SceneManager {
   private performanceMode = false;
   private simTime = 0;
 
-  // Claw Arcade mini-game state
-  private arcadeTimeLeft = 60;
-  private arcadeScoredIds = new Set<string>();
-  private arcadeScore = 0;
-  private jerkAccumulator = 0;
-  private jerkSamples = 0;
+  public arena = new Arena();
+  public profile: Profile = 'balanced';
+  public assist = false;
+  public twoHands = false;
+  public surface = false;
+  public randomSeed = '';
+  private graspUntil = 0;
+  private holding = false;
+  private pointer = new THREE.Vector3(-0.13, 0, 0.2);
+  private actionPoint = this.pointer.clone();
+  private relayUntil = 0;
+  private pickLocation?: THREE.Vector3;
+  private demoCycle = -1;
+  private offset = { left: new THREE.Vector3(), right: new THREE.Vector3() };
+  private precisionAnchor?: { hand: Vec3; robot: Vec3 };
+  private previousHands?: Record<HandSide, HandPoseState>;
+  private clutchStart?: Record<HandSide, HandPoseState>;
+  private mouseStart?: Vec3;
+  private mouseBias = new THREE.Vector3();
+  public get game() {
+    return games.includes(this.currentSceneId);
+  }
+  public begin(now: number) {
+    this.resetCurrentScene();
+    this.arena.begin(this.currentSceneId, this.objects, this.sceneGroup, now);
+  }
+  public drop() {
+    if (
+      !this.game ||
+      !this.assist ||
+      this.arena.phase === 'countdown' ||
+      this.arena.phase === 'finished' ||
+      this.simTime < this.graspUntil ||
+      this.relayUntil > this.simTime
+    )
+      return;
+    this.actionPoint.copy(this.pointer);
+    this.holding = this.objects.objects.some((o) => !!o.graspedBy);
+    this.graspUntil = this.simTime + 0.68;
+  }
+  private driveArcade() {
+    const w = this.objects;
+    const held = w.objects.find((o) => !!o.graspedBy);
+    const left = this.arms[0],
+      right = this.arms[1];
+    const remain = this.graspUntil - this.simTime;
+    const goal = remain > 0 ? this.actionPoint : this.pointer;
+    const x = goal.x,
+      z = goal.z,
+      isTower = w.stacking;
+    const under = w.objects.filter(
+      (o) => !o.graspedBy && Math.hypot(o.mesh.position.x - x, o.mesh.position.z - z) < 0.069,
+    );
+    const top = under.reduce((a, o) => Math.max(a, o.mesh.position.y + o.halfHeight), 0);
+    const base = w.stacking
+      ? Math.max(0.27, ...w.objects.filter((o) => !o.graspedBy).map((o) => o.mesh.position.y + 0.15))
+      : 0.232;
+    const y =
+      remain > 0
+        ? this.holding
+          ? Math.max(0.076, top + (isTower ? 0.055 : 0.061))
+          : Math.max(0.042, top * 0.5)
+        : base;
+    const grip = remain > 0 ? (remain < 0.28 ? !this.holding : this.holding) : !!held;
+    if (!w.relay) {
+      const tar = { x, y, z };
+      left.setTargetPose(tar, this.resolveGraspPitch(left, tar), 0, 0);
+      left.setGripperCommand(grip ? 0.98 : 0.04);
+      return;
+    }
+    if (held && held.graspedBy === left && this.pointer.x > -0.055 && remain <= 0 && this.relayUntil === 0)
+      this.relayUntil = this.simTime + 1.3;
+    const passing = this.relayUntil > this.simTime;
+    const toRight = held?.delivered;
+    if (!held) this.relayUntil = 0;
+    const l = passing
+      ? { x: -0.031, y: 0.23, z: 0.25 }
+      : toRight
+        ? { x: -0.34, y: 0.36, z: 0.2 }
+        : { x: Math.min(0.04, x), y, z };
+    const r = passing
+      ? { x: 0.031, y: 0.23, z: 0.25 }
+      : toRight
+        ? { x: Math.max(-0.04, x), y, z }
+        : { x: 0.32, y: 0.32, z: 0.28 };
+    left.setTargetPose(l, this.resolveGraspPitch(left, l), 0, 0);
+    right.setTargetPose(r, this.resolveGraspPitch(right, r), 0, 0);
+    left.setGripperCommand(grip && !toRight ? 0.96 : 0.04);
+    right.setGripperCommand((passing && this.relayUntil - this.simTime < 0.56) || (grip && toRight) ? 0.96 : 0.04);
+    if (!passing && this.relayUntil > 0) this.relayUntil = 0;
+  }
 
   // Multi-stroke Pen-Up / Pen-Down state machine
   private activeDigit = 5;
@@ -224,15 +309,7 @@ export class SceneManager {
   private mousePos: Vec3 = { x: 0.0, y: 0.28, z: 0.24 };
   private mouseGrasp = false;
 
-  // Dedicated 320x180 offscreen WebGLRenderTarget for 48x faster dual-cam VLA RGB capture
-  private readonly captureWidth = 320;
-  private readonly captureHeight = 180;
-  private captureRT: THREE.WebGLRenderTarget;
-  private captureReadBuf: Uint8Array;
-  private captureCanvas: HTMLCanvasElement;
-  private captureCtx: CanvasRenderingContext2D | null;
-  private captureImgData: ImageData | null = null;
-  private readonly srgbLut: Uint8Array;
+  public rig = new CaptureRig();
 
   private readonly tmpVec = new THREE.Vector3();
 
@@ -260,7 +337,7 @@ export class SceneManager {
       44,
       (container.clientWidth || 800) / Math.max(1, container.clientHeight || 600),
       0.05,
-      25
+      25,
     );
     this.camera.position.set(0.0, 0.94, 1.44);
 
@@ -275,26 +352,6 @@ export class SceneManager {
     this.controls.minDistance = 0.55;
     this.controls.maxDistance = 3.4;
     this.controls.maxPolarAngle = Math.PI * 0.49;
-
-    this.captureCanvas = document.createElement('canvas');
-    this.captureCanvas.width = this.captureWidth;
-    this.captureCanvas.height = this.captureHeight;
-    this.captureCtx = this.captureCanvas.getContext('2d');
-    if (this.captureCtx) {
-      this.captureImgData = this.captureCtx.createImageData(this.captureWidth, this.captureHeight);
-    }
-    this.captureRT = new THREE.WebGLRenderTarget(this.captureWidth, this.captureHeight, {
-      minFilter: THREE.LinearFilter,
-      magFilter: THREE.LinearFilter,
-      format: THREE.RGBAFormat,
-      type: THREE.UnsignedByteType,
-      depthBuffer: true,
-    });
-    this.captureReadBuf = new Uint8Array(this.captureWidth * this.captureHeight * 4);
-    this.srgbLut = new Uint8Array(256);
-    for (let i = 0; i < 256; i++) {
-      this.srgbLut[i] = Math.min(255, Math.round(Math.pow(i / 255, 1 / 2.2) * 255));
-    }
 
     // WebGL context loss/restore recovery for long-running stability
     this.renderer.domElement.addEventListener('webglcontextlost', this.handleContextLost, false);
@@ -348,7 +405,7 @@ export class SceneManager {
 
       const counter = new THREE.Mesh(
         new THREE.BoxGeometry(2.3, 0.06, 1.45),
-        new THREE.MeshStandardMaterial({ color: 0xc2915e, roughness: 0.58, metalness: 0.05 })
+        new THREE.MeshStandardMaterial({ color: 0xc2915e, roughness: 0.58, metalness: 0.05 }),
       );
       counter.position.set(0, -0.03, 0.12);
       counter.receiveShadow = true;
@@ -356,7 +413,7 @@ export class SceneManager {
 
       const wall = new THREE.Mesh(
         new THREE.BoxGeometry(2.8, 1.35, 0.06),
-        new THREE.MeshStandardMaterial({ color: 0xf5f2ec, roughness: 0.72 })
+        new THREE.MeshStandardMaterial({ color: 0xf5f2ec, roughness: 0.72 }),
       );
       wall.position.set(0, 0.62, -0.62);
       wall.receiveShadow = true;
@@ -364,7 +421,7 @@ export class SceneManager {
 
       const board = new THREE.Mesh(
         new THREE.BoxGeometry(0.46, 0.016, 0.34),
-        new THREE.MeshStandardMaterial({ color: 0xa46d3d, roughness: 0.65 })
+        new THREE.MeshStandardMaterial({ color: 0xa46d3d, roughness: 0.65 }),
       );
       board.position.set(-0.22, 0.008, 0.24);
       board.receiveShadow = true;
@@ -373,7 +430,7 @@ export class SceneManager {
 
       const plate = new THREE.Mesh(
         new THREE.CylinderGeometry(0.105, 0.082, 0.012, 26),
-        new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.2 })
+        new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.2 }),
       );
       plate.position.set(0.05, 0.006, 0.44);
       plate.receiveShadow = true;
@@ -389,7 +446,7 @@ export class SceneManager {
 
       const desk = new THREE.Mesh(
         new THREE.BoxGeometry(2.3, 0.055, 1.45),
-        new THREE.MeshStandardMaterial({ color: 0xdcc7a4, roughness: 0.52, metalness: 0.04 })
+        new THREE.MeshStandardMaterial({ color: 0xdcc7a4, roughness: 0.52, metalness: 0.04 }),
       );
       desk.position.set(0, -0.0275, 0.12);
       desk.receiveShadow = true;
@@ -397,7 +454,7 @@ export class SceneManager {
 
       const deskMat = new THREE.Mesh(
         new THREE.BoxGeometry(1.18, 0.005, 0.56),
-        new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.92 })
+        new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.92 }),
       );
       deskMat.position.set(0.0, 0.0025, 0.28);
       deskMat.receiveShadow = true;
@@ -413,7 +470,7 @@ export class SceneManager {
       lid.rotation.x = -0.18;
       const screen = new THREE.Mesh(
         new THREE.PlaneGeometry(0.295, 0.185),
-        new THREE.MeshStandardMaterial({ color: 0x1e293b, emissive: 0x0ea5e9, emissiveIntensity: 0.25 })
+        new THREE.MeshStandardMaterial({ color: 0x1e293b, emissive: 0x0ea5e9, emissiveIntensity: 0.25 }),
       );
       screen.position.set(0, 0.105, -0.103);
       screen.rotation.x = -0.18;
@@ -430,7 +487,7 @@ export class SceneManager {
 
       const bench = new THREE.Mesh(
         new THREE.BoxGeometry(2.35, 0.06, 1.48),
-        new THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.42, metalness: 0.55 })
+        new THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.42, metalness: 0.55 }),
       );
       bench.position.set(0, -0.03, 0.12);
       bench.receiveShadow = true;
@@ -438,7 +495,7 @@ export class SceneManager {
 
       const beltBase = new THREE.Mesh(
         new THREE.BoxGeometry(0.54, 0.022, 0.92),
-        new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.85 })
+        new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.85 }),
       );
       beltBase.position.set(-0.26, 0.011, 0.24);
       beltBase.receiveShadow = true;
@@ -451,7 +508,7 @@ export class SceneManager {
       railR.position.x = 0.02;
       const safetyStripe = new THREE.Mesh(
         new THREE.BoxGeometry(0.58, 0.006, 0.024),
-        new THREE.MeshStandardMaterial({ color: 0xf59e0b, roughness: 0.4 })
+        new THREE.MeshStandardMaterial({ color: 0xf59e0b, roughness: 0.4 }),
       );
       safetyStripe.position.set(-0.26, 0.026, 0.7);
       this.envGroup.add(railL, railR, safetyStripe);
@@ -469,40 +526,7 @@ export class SceneManager {
       this.rimLight.color.setHex(0xf472b6);
       this.rimLight.intensity = 0.9;
 
-      const deck = new THREE.Mesh(
-        new THREE.BoxGeometry(1.5, 0.06, 1.1),
-        new THREE.MeshStandardMaterial({ color: 0x261d45, roughness: 0.45, metalness: 0.2 })
-      );
-      deck.position.set(0, -0.03, 0.14);
-      deck.receiveShadow = true;
-      this.envGroup.add(deck);
-
-      // Neon arcade cabinet corner pillars & top marquee rails
-      const neonPink = new THREE.MeshStandardMaterial({
-        color: 0xf472b6,
-        emissive: 0xec4899,
-        emissiveIntensity: 1.4,
-      });
-      const neonCyan = new THREE.MeshStandardMaterial({
-        color: 0x38bdf8,
-        emissive: 0x0ea5e9,
-        emissiveIntensity: 1.3,
-      });
-      for (const [px, pz] of [
-        [-0.68, -0.34],
-        [0.68, -0.34],
-        [-0.68, 0.62],
-        [0.68, 0.62],
-      ]) {
-        const post = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.88, 0.03), neonPink);
-        post.position.set(px, 0.44, pz);
-        this.envGroup.add(post);
-      }
-      const topFront = new THREE.Mesh(new THREE.BoxGeometry(1.39, 0.03, 0.03), neonCyan);
-      topFront.position.set(0, 0.88, 0.62);
-      const topBack = topFront.clone();
-      topBack.position.z = -0.34;
-      this.envGroup.add(topFront, topBack);
+      buildCabinet(this.envGroup, this.currentSceneId);
     } else if (id === 'piano-stage') {
       // Sleek concert stage for 3D dual-arm piano
       this.scene.background = new THREE.Color(0x0d1324);
@@ -515,7 +539,7 @@ export class SceneManager {
 
       const stage = new THREE.Mesh(
         new THREE.BoxGeometry(2.3, 0.06, 1.4),
-        new THREE.MeshStandardMaterial({ color: 0x151d33, roughness: 0.45, metalness: 0.3 })
+        new THREE.MeshStandardMaterial({ color: 0x151d33, roughness: 0.45, metalness: 0.3 }),
       );
       stage.position.set(0, -0.03, 0.1);
       stage.receiveShadow = true;
@@ -535,7 +559,7 @@ export class SceneManager {
 
       const bench = new THREE.Mesh(
         new THREE.BoxGeometry(2.3, 0.06, 1.45),
-        new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.55, metalness: 0.25 })
+        new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.55, metalness: 0.25 }),
       );
       bench.position.set(0, -0.03, 0.1);
       bench.receiveShadow = true;
@@ -555,7 +579,7 @@ export class SceneManager {
 
       const bench = new THREE.Mesh(
         new THREE.BoxGeometry(2.3, 0.06, 1.4),
-        new THREE.MeshStandardMaterial({ color: 0x131b2c, metalness: 0.28, roughness: 0.6 })
+        new THREE.MeshStandardMaterial({ color: 0x131b2c, metalness: 0.28, roughness: 0.6 }),
       );
       bench.position.set(0, -0.03, 0.08);
       bench.receiveShadow = true;
@@ -632,13 +656,13 @@ export class SceneManager {
 
     const border = new THREE.LineSegments(
       new THREE.EdgesGeometry(new THREE.BoxGeometry(0.446, 0.446, 0.012)),
-      new THREE.LineBasicMaterial({ color: 0x38bdf8 })
+      new THREE.LineBasicMaterial({ color: 0x38bdf8 }),
     );
     group.add(border);
 
     const pillar = new THREE.Mesh(
       new THREE.CylinderGeometry(0.012, 0.016, 0.17, 14),
-      new THREE.MeshStandardMaterial({ color: 0x334155, metalness: 0.7, roughness: 0.3 })
+      new THREE.MeshStandardMaterial({ color: 0x334155, metalness: 0.7, roughness: 0.3 }),
     );
     pillar.position.set(0, -0.305, 0);
     group.add(pillar);
@@ -720,6 +744,20 @@ export class SceneManager {
   }
 
   public setClutchActive(active: boolean): void {
+    if (active === this.clutchActive) return;
+    if (active) {
+      this.arms.forEach((a) => a.hold());
+      this.clutchStart = this.previousHands;
+      this.mouseStart = { ...this.mousePos };
+    } else {
+      for (const key of ['left', 'right'] as const) {
+        const from = this.clutchStart?.[key],
+          to = this.previousHands?.[key];
+        if (from?.detected && to?.detected)
+          this.offset[key].add(new THREE.Vector3().copy(from.targetPos).sub(to.targetPos));
+      }
+      if (this.mouseStart) this.mouseBias.add(new THREE.Vector3().copy(this.mouseStart).sub(this.mousePos));
+    }
     this.clutchActive = active;
   }
 
@@ -727,6 +765,12 @@ export class SceneManager {
     return this.clutchActive;
   }
 
+  public clearBias() {
+    this.precisionAnchor = undefined;
+    this.mouseBias.set(0, 0, 0);
+    this.offset.left.set(0, 0, 0);
+    this.offset.right.set(0, 0, 0);
+  }
   public setWristPipEnabled(on: boolean): void {
     this.wristPipEnabled = on;
   }
@@ -757,13 +801,20 @@ export class SceneManager {
   }
 
   /** Domain Randomization: randomizes tabletop prop poses & lighting warmth/intensity */
-  public randomizeDomain(): void {
-    this.objects.randomizeLayout(0.075);
-    this.kitchenUnit?.setDrawerOpen(Math.random() < 0.35 ? 0.5 : 0);
+  public randomizeDomain(seed = String(Date.now())): void {
+    this.simTime = 0;
+    this.demoCycle = -1;
+    this.pickLocation = undefined;
+    this.randomSeed = seed;
+    const rand = seeded(seed);
+    this.objects.randomizeLayout(0.055, rand);
+    this.objects.objects.forEach((o) => (o.onBelt = this.currentSceneId === 'sort'));
+    this.kitchenUnit?.reset();
+    this.kitchenUnit?.setDrawerOpen(rand() < 0.35 ? 0.5 : 0);
     // Subtle lighting randomization for visual policy generalization
-    this.keyLight.intensity = 1.65 + Math.random() * 0.55;
-    const warmShift = Math.random();
-    this.keyLight.color.setHSL(0.08 + warmShift * 0.06, 0.14 + Math.random() * 0.12, 0.96);
+    this.keyLight.intensity = 1.65 + rand() * 0.55;
+    const warmShift = rand();
+    this.keyLight.color.setHSL(0.08 + warmShift * 0.06, 0.14 + rand() * 0.12, 0.96);
   }
 
   private resolveGraspPitch(arm: RobotArm, target: Vec3, handPitchOffset = 0): number {
@@ -774,15 +825,23 @@ export class SceneManager {
   }
 
   public loadScene(id: SceneId): void {
+    this.demoCycle = -1;
+    this.pickLocation = undefined;
     this.currentSceneId = id;
+    this.handleResize();
+    this.randomSeed = '';
+    this.clearBias();
+    this.clutchActive = false;
+    this.objects.stacking = id === 'tower';
+    this.objects.relay = id === 'relay';
     this.simTime = 0;
-    this.arcadeTimeLeft = 60;
-    this.arcadeScoredIds.clear();
-    this.arcadeScore = 0;
-    this.jerkAccumulator = 0;
-    this.jerkSamples = 0;
+    this.arena.reset();
+    this.graspUntil = 0;
+    this.relayUntil = 0;
+    this.holding = false;
+    this.objects.objects.forEach((o) => (o.onBelt = this.currentSceneId === 'sort'));
 
-    this.buildEnvironmentForScene(id);
+    this.buildEnvironmentForScene(this.game ? 'claw-arcade' : id);
     disposeObject3D(this.sceneGroup);
     disposeObject3D(this.digitStrokeGroup);
     this.sceneGroup.clear();
@@ -801,7 +860,22 @@ export class SceneManager {
     this.digitBoard = null;
     this.digitCurrentRibbon = null;
 
-    if (id === 'kitchen-vla') {
+    if (id === 'relay' || id === 'tower' || id === 'sort') {
+      for (const name of (id === 'relay' ? ['left', 'right'] : ['main']) as ('left' | 'right' | 'main')[]) {
+        const arm = new RobotArm({
+          id: name,
+          dof: this.armDof,
+          endEffector: 'gripper',
+          accentColor: name === 'right' ? 0xff537c : 0x44e8cf,
+          config: { basePosition: { x: name === 'main' ? 0 : name === 'left' ? -0.38 : 0.38, y: 0, z: -0.26 } },
+        });
+        this.arms.push(arm);
+        this.sceneGroup.add(arm.root);
+        this.reticles[name] = this.createReticle(0x42ebcc, name);
+      }
+      makeCourse(id, this.objects, this.sceneGroup);
+      this.setCameraPreset('iso');
+    } else if (id === 'kitchen-vla') {
       const arm = new RobotArm({
         id: 'main',
         dof: this.armDof,
@@ -877,13 +951,53 @@ export class SceneManager {
       this.sceneGroup.add(arm.root);
       this.reticles.main = this.createReticle(0x0284c7, 'main');
 
-      this.objects.addObject({ id: 'office_mug', label: 'coffee_mug', shape: 'mug', color: 0x1e293b, position: [-0.24, 0.05, 0.24] });
-      this.objects.addObject({ id: 'wireless_mouse', label: 'wireless_mouse', shape: 'mouse', color: 0xf8fafc, position: [-0.04, 0.03, 0.38] });
-      this.objects.addObject({ id: 'ballpoint_pen', label: 'blue_pen', shape: 'pen', color: 0x2563eb, position: [-0.18, 0.02, 0.44], rotationY: 0.3 });
-      this.objects.addObject({ id: 'desk_notebook', label: 'notebook', shape: 'notebook', color: 0x0f766e, position: [0.06, 0.02, 0.18], rotationY: -0.15 });
+      this.objects.addObject({
+        id: 'office_mug',
+        label: 'coffee_mug',
+        shape: 'mug',
+        color: 0x1e293b,
+        position: [-0.24, 0.05, 0.24],
+      });
+      this.objects.addObject({
+        id: 'wireless_mouse',
+        label: 'wireless_mouse',
+        shape: 'mouse',
+        color: 0xf8fafc,
+        position: [-0.04, 0.03, 0.38],
+      });
+      this.objects.addObject({
+        id: 'ballpoint_pen',
+        label: 'blue_pen',
+        shape: 'pen',
+        color: 0x2563eb,
+        position: [-0.18, 0.02, 0.44],
+        rotationY: 0.3,
+      });
+      this.objects.addObject({
+        id: 'desk_notebook',
+        label: 'notebook',
+        shape: 'notebook',
+        color: 0x0f766e,
+        position: [0.06, 0.02, 0.18],
+        rotationY: -0.15,
+      });
 
-      this.objects.addTargetZone({ id: 'cork_coaster', position: [0.28, 0, 0.24], width: 0.18, depth: 0.18, color: 0x10b981, style: 'coaster' });
-      this.objects.addTargetZone({ id: 'organizer_tray', position: [0.28, 0, 0.44], width: 0.24, depth: 0.16, color: 0x38bdf8, style: 'tray' });
+      this.objects.addTargetZone({
+        id: 'cork_coaster',
+        position: [0.28, 0, 0.24],
+        width: 0.18,
+        depth: 0.18,
+        color: 0x10b981,
+        style: 'coaster',
+      });
+      this.objects.addTargetZone({
+        id: 'organizer_tray',
+        position: [0.28, 0, 0.44],
+        width: 0.24,
+        depth: 0.16,
+        color: 0x38bdf8,
+        style: 'tray',
+      });
       this.setCameraPreset('iso');
     } else if (id === 'factory-vla') {
       const arm = new RobotArm({
@@ -897,12 +1011,43 @@ export class SceneManager {
       this.sceneGroup.add(arm.root);
       this.reticles.main = this.createReticle(0xf59e0b, 'main');
 
-      this.objects.addObject({ id: 'steel_gear', label: 'machined_gear', shape: 'gear', color: 0xcbd5e1, position: [-0.24, 0.04, 0.2] });
-      this.objects.addObject({ id: 'brass_shaft', label: 'brass_shaft', shape: 'shaft', color: 0xd97706, position: [-0.36, 0.06, 0.34] });
-      this.objects.addObject({ id: 'battery_cell', label: 'battery_module', shape: 'battery', color: 0x0284c7, position: [-0.18, 0.04, 0.4] });
-      this.objects.addObject({ id: 'pcb_board', label: 'pcb_module', shape: 'pcb', color: 0x15803d, position: [-0.34, 0.03, 0.12] });
+      this.objects.addObject({
+        id: 'steel_gear',
+        label: 'machined_gear',
+        shape: 'gear',
+        color: 0xcbd5e1,
+        position: [-0.24, 0.04, 0.2],
+      });
+      this.objects.addObject({
+        id: 'brass_shaft',
+        label: 'brass_shaft',
+        shape: 'shaft',
+        color: 0xd97706,
+        position: [-0.36, 0.06, 0.34],
+      });
+      this.objects.addObject({
+        id: 'battery_cell',
+        label: 'battery_module',
+        shape: 'battery',
+        color: 0x0284c7,
+        position: [-0.18, 0.04, 0.4],
+      });
+      this.objects.addObject({
+        id: 'pcb_board',
+        label: 'pcb_module',
+        shape: 'pcb',
+        color: 0x15803d,
+        position: [-0.34, 0.03, 0.12],
+      });
 
-      this.objects.addTargetZone({ id: 'cnc_fixture', position: [0.29, 0, 0.26], width: 0.28, depth: 0.28, color: 0x10b981, style: 'fixture' });
+      this.objects.addTargetZone({
+        id: 'cnc_fixture',
+        position: [0.29, 0, 0.26],
+        width: 0.28,
+        depth: 0.28,
+        color: 0x10b981,
+        style: 'fixture',
+      });
       this.setCameraPreset('iso');
     } else if (id === 'dexterous-hand') {
       const arm = new RobotArm({
@@ -919,31 +1064,99 @@ export class SceneManager {
 
       const stand = new THREE.Mesh(
         new THREE.CylinderGeometry(0.085, 0.095, 0.06, 26),
-        new THREE.MeshStandardMaterial({ color: 0x334155, metalness: 0.55, roughness: 0.35 })
+        new THREE.MeshStandardMaterial({ color: 0x334155, metalness: 0.55, roughness: 0.35 }),
       );
       stand.position.set(-0.2, 0.03, 0.24);
       stand.receiveShadow = true;
       stand.castShadow = true;
       this.sceneGroup.add(stand);
 
-      this.objects.addObject({ id: 'dex_tomato', label: 'tomato', shape: 'tomato', color: 0xdc2626, position: [-0.2, 0.095, 0.24] });
-      this.objects.addObject({ id: 'dex_mug', label: 'ceramic_mug', shape: 'mug', color: 0x38bdf8, position: [-0.02, 0.05, 0.3] });
-      this.objects.addObject({ id: 'dex_gear', label: 'steel_gear', shape: 'gear', color: 0xe2e8f0, position: [-0.1, 0.03, 0.12] });
-      this.objects.addTargetZone({ id: 'dex_bowl', position: [0.27, 0, 0.26], width: 0.24, depth: 0.24, color: 0x38bdf8, style: 'bowl' });
+      this.objects.addObject({
+        id: 'dex_tomato',
+        label: 'tomato',
+        shape: 'tomato',
+        color: 0xdc2626,
+        position: [-0.2, 0.095, 0.24],
+      });
+      this.objects.addObject({
+        id: 'dex_mug',
+        label: 'ceramic_mug',
+        shape: 'mug',
+        color: 0x38bdf8,
+        position: [-0.02, 0.05, 0.3],
+      });
+      this.objects.addObject({
+        id: 'dex_gear',
+        label: 'steel_gear',
+        shape: 'gear',
+        color: 0xe2e8f0,
+        position: [-0.1, 0.03, 0.12],
+      });
+      this.objects.addTargetZone({
+        id: 'dex_bowl',
+        position: [0.27, 0, 0.26],
+        width: 0.24,
+        depth: 0.24,
+        color: 0x38bdf8,
+        style: 'bowl',
+      });
       this.setCameraPreset('front');
     } else if (id === 'bimanual-coop') {
-      const leftArm = new RobotArm({ id: 'left', dof: this.armDof, endEffector: 'gripper', accentColor: 0x38bdf8, config: { basePosition: { x: -0.38, y: 0, z: -0.26 } } });
-      const rightArm = new RobotArm({ id: 'right', dof: this.armDof, endEffector: 'gripper', accentColor: 0x10b981, config: { basePosition: { x: 0.38, y: 0, z: -0.26 } } });
+      const leftArm = new RobotArm({
+        id: 'left',
+        dof: this.armDof,
+        endEffector: 'gripper',
+        accentColor: 0x38bdf8,
+        config: { basePosition: { x: -0.38, y: 0, z: -0.26 } },
+      });
+      const rightArm = new RobotArm({
+        id: 'right',
+        dof: this.armDof,
+        endEffector: 'gripper',
+        accentColor: 0x10b981,
+        config: { basePosition: { x: 0.38, y: 0, z: -0.26 } },
+      });
       this.arms.push(leftArm, rightArm);
       this.sceneGroup.add(leftArm.root, rightArm.root);
       this.reticles.left = this.createReticle(0x38bdf8, 'left');
       this.reticles.right = this.createReticle(0x10b981, 'right');
 
-      this.objects.addObject({ id: 'coop_bar', label: 'collaborative_bar', shape: 'bar', color: 0x6366f1, position: [0, 0.03, 0.24], requiresBimanual: true });
-      this.objects.addObject({ id: 'left_gear', label: 'steel_gear', shape: 'gear', color: 0x38bdf8, position: [-0.44, 0.03, 0.18] });
-      this.objects.addObject({ id: 'right_battery', label: 'battery_module', shape: 'battery', color: 0x10b981, position: [0.44, 0.04, 0.18] });
-      this.objects.addTargetZone({ id: 'left_bin', position: [-0.46, 0, 0.38], width: 0.22, depth: 0.18, color: 0x38bdf8 });
-      this.objects.addTargetZone({ id: 'right_bin', position: [0.46, 0, 0.38], width: 0.22, depth: 0.18, color: 0x10b981 });
+      this.objects.addObject({
+        id: 'coop_bar',
+        label: 'collaborative_bar',
+        shape: 'bar',
+        color: 0x6366f1,
+        position: [0, 0.03, 0.24],
+        requiresBimanual: true,
+      });
+      this.objects.addObject({
+        id: 'left_gear',
+        label: 'steel_gear',
+        shape: 'gear',
+        color: 0x38bdf8,
+        position: [-0.44, 0.03, 0.18],
+      });
+      this.objects.addObject({
+        id: 'right_battery',
+        label: 'battery_module',
+        shape: 'battery',
+        color: 0x10b981,
+        position: [0.44, 0.04, 0.18],
+      });
+      this.objects.addTargetZone({
+        id: 'left_bin',
+        position: [-0.46, 0, 0.38],
+        width: 0.22,
+        depth: 0.18,
+        color: 0x38bdf8,
+      });
+      this.objects.addTargetZone({
+        id: 'right_bin',
+        position: [0.46, 0, 0.38],
+        width: 0.22,
+        depth: 0.18,
+        color: 0x10b981,
+      });
       this.setCameraPreset('iso');
     } else if (id === 'claw-arcade') {
       const arm = new RobotArm({
@@ -1007,8 +1220,20 @@ export class SceneManager {
       this.sceneGroup.add(this.pianoUnit.group);
       this.setCameraPreset('iso');
     } else if (id === 'gesture-dance') {
-      const leftArm = new RobotArm({ id: 'left', dof: this.armDof, endEffector: 'pen', accentColor: 0x38bdf8, config: { basePosition: { x: -0.36, y: 0, z: -0.22 } } });
-      const rightArm = new RobotArm({ id: 'right', dof: this.armDof, endEffector: 'pen', accentColor: 0xf43f5e, config: { basePosition: { x: 0.36, y: 0, z: -0.22 } } });
+      const leftArm = new RobotArm({
+        id: 'left',
+        dof: this.armDof,
+        endEffector: 'pen',
+        accentColor: 0x38bdf8,
+        config: { basePosition: { x: -0.36, y: 0, z: -0.22 } },
+      });
+      const rightArm = new RobotArm({
+        id: 'right',
+        dof: this.armDof,
+        endEffector: 'pen',
+        accentColor: 0xf43f5e,
+        config: { basePosition: { x: 0.36, y: 0, z: -0.22 } },
+      });
       this.arms.push(leftArm, rightArm);
       this.sceneGroup.add(leftArm.root, rightArm.root);
 
@@ -1017,7 +1242,12 @@ export class SceneManager {
       this.trails.push(trailL, trailR);
       this.sceneGroup.add(trailL.line, trailR.line);
 
-      const ringMat = new THREE.MeshStandardMaterial({ color: 0x38bdf8, emissive: 0x6366f1, emissiveIntensity: 1.5, roughness: 0.25 });
+      const ringMat = new THREE.MeshStandardMaterial({
+        color: 0x38bdf8,
+        emissive: 0x6366f1,
+        emissiveIntensity: 1.5,
+        roughness: 0.25,
+      });
       this.stageRing = new THREE.Mesh(new THREE.TorusGeometry(0.48, 0.008, 12, 64), ringMat);
       this.stageRing.rotation.x = Math.PI / 2;
       this.stageRing.position.set(0, 0.008, 0.12);
@@ -1030,8 +1260,21 @@ export class SceneManager {
       this.sceneGroup.add(this.stageSpotL, this.stageSpotR);
       this.setCameraPreset('front');
     } else if (id === 'digit-studio') {
-      const poseArm = new RobotArm({ id: 'left', dof: this.armDof, endEffector: 'dexterous', handSide: 'right', accentColor: 0x10b981, config: { basePosition: { x: -0.36, y: 0, z: -0.22 } } });
-      const penArm = new RobotArm({ id: 'right', dof: this.armDof, endEffector: 'pen', accentColor: 0x38bdf8, config: { basePosition: { x: 0.34, y: 0, z: -0.24 } } });
+      const poseArm = new RobotArm({
+        id: 'left',
+        dof: this.armDof,
+        endEffector: 'dexterous',
+        handSide: 'right',
+        accentColor: 0x10b981,
+        config: { basePosition: { x: -0.36, y: 0, z: -0.22 } },
+      });
+      const penArm = new RobotArm({
+        id: 'right',
+        dof: this.armDof,
+        endEffector: 'pen',
+        accentColor: 0x38bdf8,
+        config: { basePosition: { x: 0.34, y: 0, z: -0.24 } },
+      });
       this.arms.push(poseArm, penArm);
       this.sceneGroup.add(poseArm.root, penArm.root);
 
@@ -1044,13 +1287,21 @@ export class SceneManager {
 
   public resetCurrentScene(): void {
     this.objects.resetObjects();
+    for (const a of this.arms) {
+      a.setGraspState(false, null);
+      a.setGripperCommand(0);
+    }
+    this.randomSeed = '';
+    this.simTime = 0;
+    this.demoCycle = -1;
+    this.pickLocation = undefined;
     this.kitchenUnit?.reset();
     this.clearTrails();
-    this.arcadeTimeLeft = 60;
-    this.arcadeScoredIds.clear();
-    this.arcadeScore = 0;
-    this.jerkAccumulator = 0;
-    this.jerkSamples = 0;
+    this.arena.reset();
+    this.graspUntil = 0;
+    this.relayUntil = 0;
+    this.holding = false;
+    this.objects.objects.forEach((o) => (o.onBelt = this.currentSceneId === 'sort'));
     if (this.currentSceneId === 'digit-studio') {
       this.triggerDigit(this.activeDigit, true);
     }
@@ -1103,6 +1354,25 @@ export class SceneManager {
   }
 
   public setMousePointer(nx: number, ny: number, wheelDelta?: number): void {
+    if (this.game && this.assist) {
+      const ray = new THREE.Raycaster();
+      ray.setFromCamera(new THREE.Vector2(nx, ny), this.camera);
+      const p = ray.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 1, 0), 0), new THREE.Vector3());
+      if (p) {
+        // A tap lands on the visible prop, not on the projected floor behind it.
+        const hit = ray.intersectObjects(
+          this.objects.objects.filter((o) => !o.graspedBy).map((o) => o.mesh),
+          true,
+        )[0];
+        const picked = hit && this.objects.objects.find((o) => o.mesh.getObjectById(hit.object.id));
+        if (picked) {
+          p.x = picked.mesh.position.x;
+          p.z = picked.mesh.position.z;
+        }
+        this.pointer.set(clamp(p.x, -0.55, 0.55), 0, clamp(p.z, -0.04, 0.56));
+      }
+      return;
+    }
     this.mousePos.x = clamp(nx * 0.62, -0.66, 0.66);
     this.mousePos.y = clamp(0.32 + ny * 0.36, 0.04, 0.72);
     if (wheelDelta !== undefined) {
@@ -1124,8 +1394,8 @@ export class SceneManager {
 
   public setCameraPreset(preset: CameraPreset): void {
     if (preset === 'iso') {
-      this.camera.position.set(0.0, 0.94, 1.46);
-      this.controls.target.set(0, 0.22, 0.14);
+      this.camera.position.set(0, this.game ? 1.14 : 0.99, this.game ? 1.57 : 1.55);
+      this.controls.target.set(0, this.game ? 0.275 : 0.245, 0.14);
     } else if (preset === 'front') {
       this.camera.position.set(0.0, 0.56, 1.52);
       this.controls.target.set(0, 0.3, 0.1);
@@ -1157,16 +1427,13 @@ export class SceneManager {
       const obj = this.objects.objects.find((o) => o.id === oData.id);
       if (obj) {
         obj.mesh.position.set(oData.position.x, oData.position.y, oData.position.z);
-        obj.mesh.quaternion.set(
-          oData.quaternion.x,
-          oData.quaternion.y,
-          oData.quaternion.z,
-          oData.quaternion.w
-        );
+        obj.mesh.quaternion.set(oData.quaternion.x, oData.quaternion.y, oData.quaternion.z, oData.quaternion.w);
       }
     }
     if (frame.articulated && this.kitchenUnit) {
       this.kitchenUnit.setDrawerOpen(frame.articulated.drawerOpen);
+      if (this.kitchenUnit.getState().buttonPressed !== frame.articulated.buttonPressed)
+        this.kitchenUnit.toggleButton();
     }
     this.controls.update();
     this.renderMainAndPip();
@@ -1175,28 +1442,73 @@ export class SceneManager {
   public update(
     dt: number,
     mode: ControlMode,
-    hands: Record<HandSide, HandPoseState>
+    hands: Record<HandSide, HandPoseState>,
+    now = performance.now(),
   ): { activeDigit: number | null; beatPulse: number; playedNote: string | null } {
     const safeDt = Math.max(1e-4, Math.min(0.05, dt));
     this.simTime += safeDt;
 
     let beatPulse = 0;
     let playedNote: string | null = null;
-    let reportedDigit: number | null =
-      this.currentSceneId === 'digit-studio' ? this.activeDigit : null;
+    let reportedDigit: number | null = this.currentSceneId === 'digit-studio' ? this.activeDigit : null;
 
+    this.previousHands = { ...hands };
+    const inputs = { ...hands };
+    for (const k of ['left', 'right'] as const) {
+      const h = hands[k],
+        p = h.targetPos,
+        b = this.offset[k];
+      inputs[k] = { ...h, targetPos: { x: p.x + b.x, y: p.y + b.y, z: p.z + b.z } };
+    }
+    if (this.twoHands && inputs.left.detected && inputs.right.detected && this.arms.length === 1) {
+      inputs.right.targetPos.z = clamp((inputs.left.targetPos.y - 0.28) * 1.22 + 0.16, -0.12, 0.46);
+      inputs.right.targetEuler = { ...inputs.right.targetEuler, z: inputs.left.targetEuler.z };
+      const p = inputs.right.targetPos;
+      if (inputs.left.pinchAmount > 0.65) {
+        this.precisionAnchor ??= { hand: { ...p }, robot: { ...p } };
+        const anchor = this.precisionAnchor;
+        for (const k of ['x', 'y', 'z'] as const) p[k] = anchor.robot[k] + (p[k] - anchor.hand[k]) * 0.25;
+      } else if (this.precisionAnchor) {
+        const a = this.precisionAnchor;
+        for (const k of ['x', 'y'] as const) {
+          const shift = (a.hand[k] - p[k]) * 0.75;
+          this.offset.right[k] += shift;
+          p[k] += shift;
+        }
+        this.precisionAnchor = undefined;
+      }
+    } else this.precisionAnchor = undefined;
+    hands = inputs;
+    const mouse = this.mousePos;
+    this.mousePos = {
+      x: mouse.x + this.mouseBias.x,
+      y: mouse.y + this.mouseBias.y,
+      z: mouse.z + this.mouseBias.z,
+    };
+    if (this.currentSceneId === 'sort' && this.arena.phase !== 'finished' && this.arena.phase !== 'countdown') {
+      for (const o of this.objects.objects)
+        if (o.onBelt) {
+          o.mesh.position.z += 0.046 * safeDt;
+          if (o.mesh.position.z > 0.54) o.mesh.position.z = -0.028;
+        }
+    }
     // When Clutch is active in webcam/mouse mode, hold arm poses steady so user can reposition hand
-    if (!this.clutchActive || mode === 'demo') {
-      if (
+    if (
+      (!this.clutchActive || mode === 'demo') &&
+      (!this.assist || this.arena.phase !== 'finished') &&
+      (!this.assist || this.arena.phase !== 'countdown')
+    ) {
+      if (this.assist && this.game && mode === 'mouse') this.driveArcade();
+      else if (
         this.currentSceneId === 'kitchen-vla' ||
         this.currentSceneId === 'office-vla' ||
         this.currentSceneId === 'factory-vla' ||
-        this.currentSceneId === 'claw-arcade'
+        (this.game && this.currentSceneId !== 'relay')
       ) {
         this.updateTabletopVlaScene(mode, hands);
       } else if (this.currentSceneId === 'dexterous-hand') {
         this.updateDexterousScene(mode, hands);
-      } else if (this.currentSceneId === 'bimanual-coop') {
+      } else if (this.currentSceneId === 'bimanual-coop' || this.currentSceneId === 'relay') {
         this.updateBimanualScene(mode, hands);
       } else if (this.currentSceneId === 'piano-stage') {
         this.updatePianoScene(mode, hands);
@@ -1207,8 +1519,10 @@ export class SceneManager {
       }
     }
 
+    this.mousePos = mouse;
     for (const arm of this.arms) {
-      arm.update(safeDt);
+      arm.profile = this.profile;
+      if (!this.clutchActive || mode === 'demo') arm.update(safeDt);
     }
 
     const objEvents = this.objects.update(this.arms, safeDt);
@@ -1237,24 +1551,8 @@ export class SceneManager {
       }
     }
 
-    // Claw Arcade timer, scoring & smoothness tracker
-    if (this.currentSceneId === 'claw-arcade') {
-      if (this.arcadeTimeLeft > 0) {
-        this.arcadeTimeLeft = Math.max(0, this.arcadeTimeLeft - safeDt);
-      }
-      for (const obj of this.objects.objects) {
-        if (obj.inTargetZone && !this.arcadeScoredIds.has(obj.id)) {
-          this.arcadeScoredIds.add(obj.id);
-          this.arcadeScore += obj.shape === 'trophy' ? 300 : 100;
-        }
-      }
-      const mainArm = this.arms[0];
-      if (mainArm) {
-        const velMag = mainArm.getTelemetry().jointVelocities.reduce((s, v) => s + Math.abs(v), 0);
-        this.jerkAccumulator += velMag;
-        this.jerkSamples++;
-      }
-    }
+    if (this.game && mode !== 'demo' && this.assist)
+      this.arena.award(now, this.currentSceneId, this.objects, this.arms);
 
     // Update ground reticle & vertical laser drop-line (turns emerald on target lock!)
     for (const arm of this.arms) {
@@ -1277,9 +1575,6 @@ export class SceneManager {
       }
     }
 
-    this.controls.update();
-    this.renderMainAndPip();
-
     return { activeDigit: reportedDigit, beatPulse, playedNote };
   }
 
@@ -1292,7 +1587,7 @@ export class SceneManager {
       if (h) {
         const target: Vec3 = {
           x: clamp(h.targetPos.x * 1.12, -0.62, 0.62),
-          y: clamp(h.targetPos.y, 0.038, 0.72),
+          y: this.surface ? 0.052 : clamp(h.targetPos.y, 0.038, 0.72),
           z: clamp(h.targetPos.z + 0.08, -0.06, 0.56),
         };
         const pitch = this.resolveGraspPitch(arm, target, h.targetEuler.x);
@@ -1302,7 +1597,7 @@ export class SceneManager {
     } else if (mode === 'mouse') {
       const target: Vec3 = {
         x: this.mousePos.x,
-        y: Math.max(0.038, this.mousePos.y),
+        y: this.surface ? 0.052 : Math.max(0.038, this.mousePos.y),
         z: this.mousePos.z,
       };
       arm.setTargetPose(target, this.resolveGraspPitch(arm, target, 0), 0, 0);
@@ -1311,12 +1606,16 @@ export class SceneManager {
       const cycle = this.simTime % 8.4;
       const obj =
         this.currentSceneId === 'claw-arcade'
-          ? this.objects.objects.find((o) => o.shape === 'trophy') ?? this.objects.objects[0]
+          ? (this.objects.objects.find((o) => o.shape === 'trophy') ?? this.objects.objects[0])
           : this.objects.objects[0];
       const zone = this.objects.zones[0];
-      const pickX = obj ? obj.initialPos.x : -0.22;
+      if (this.demoCycle !== Math.floor(this.simTime / 8.4)) {
+        this.demoCycle = Math.floor(this.simTime / 8.4);
+        this.pickLocation = obj?.mesh.position.clone();
+      }
+      const pickX = this.pickLocation?.x ?? -0.22;
       const pickY = obj ? Math.max(0.042, obj.halfHeight + 0.014) : 0.05;
-      const pickZ = obj ? obj.initialPos.z : 0.22;
+      const pickZ = this.pickLocation?.z ?? 0.22;
       const dropX = zone ? zone.center.x : 0.29;
       const dropZ = zone ? zone.center.z : 0.26;
 
@@ -1358,7 +1657,7 @@ export class SceneManager {
         tz = lerp(dropZ, 0.22, u);
         if (cycle > 8.25) {
           this.objects.resetObjects();
-          this.arcadeScoredIds.clear();
+          this.objects.objects.forEach((o) => (o.onBelt = this.currentSceneId === 'sort'));
         }
       }
 
@@ -1384,7 +1683,7 @@ export class SceneManager {
           },
           Math.PI - 0.18,
           0,
-          0
+          0,
         );
         leftArm.setPenGlow(hl.targetPos.y < 0.22, 0x38bdf8);
       }
@@ -1398,17 +1697,27 @@ export class SceneManager {
           },
           Math.PI - 0.18,
           0,
-          0
+          0,
         );
         rightArm.setPenGlow(hr.targetPos.y < 0.22, 0xf472b6);
       }
     } else if (mode === 'mouse') {
       const strikeY = this.mouseGrasp ? 0.095 : clamp(this.mousePos.y * 0.7, 0.15, 0.38);
       if (this.mousePos.x < 0) {
-        leftArm.setTargetPose({ x: clamp(this.mousePos.x, -0.44, 0.05), y: strikeY, z: 0.25 }, Math.PI - 0.16, 0, 0);
+        leftArm.setTargetPose(
+          { x: clamp(this.mousePos.x, -0.44, 0.05), y: strikeY, z: 0.25 },
+          Math.PI - 0.16,
+          0,
+          0,
+        );
         rightArm.setTargetPose({ x: 0.28, y: 0.28, z: 0.22 }, Math.PI - 0.2, 0, 0);
       } else {
-        rightArm.setTargetPose({ x: clamp(this.mousePos.x, -0.05, 0.44), y: strikeY, z: 0.25 }, Math.PI - 0.16, 0, 0);
+        rightArm.setTargetPose(
+          { x: clamp(this.mousePos.x, -0.05, 0.44), y: strikeY, z: 0.25 },
+          Math.PI - 0.16,
+          0,
+          0,
+        );
         leftArm.setTargetPose({ x: -0.28, y: 0.28, z: 0.22 }, Math.PI - 0.2, 0, 0);
       }
     } else {
@@ -1423,12 +1732,22 @@ export class SceneManager {
       if (keyIdx <= 3) {
         leftArm.setTargetPose({ x: kp.x, y: strikeY, z: kp.z }, Math.PI - 0.16, 0, 0);
         leftArm.setPenGlow(phase > 0.3 && phase < 0.6, 0x38bdf8);
-        rightArm.setTargetPose({ x: 0.24, y: 0.28 + Math.sin(this.simTime * 3) * 0.02, z: 0.23 }, Math.PI - 0.2, 0, 0);
+        rightArm.setTargetPose(
+          { x: 0.24, y: 0.28 + Math.sin(this.simTime * 3) * 0.02, z: 0.23 },
+          Math.PI - 0.2,
+          0,
+          0,
+        );
         rightArm.setPenGlow(false);
       } else {
         rightArm.setTargetPose({ x: kp.x, y: strikeY, z: kp.z }, Math.PI - 0.16, 0, 0);
         rightArm.setPenGlow(phase > 0.3 && phase < 0.6, 0xf472b6);
-        leftArm.setTargetPose({ x: -0.24, y: 0.28 + Math.sin(this.simTime * 3) * 0.02, z: 0.23 }, Math.PI - 0.2, 0, 0);
+        leftArm.setTargetPose(
+          { x: -0.24, y: 0.28 + Math.sin(this.simTime * 3) * 0.02, z: 0.23 },
+          Math.PI - 0.2,
+          0,
+          0,
+        );
         leftArm.setPenGlow(false);
       }
     }
@@ -1446,7 +1765,12 @@ export class SceneManager {
           y: clamp(h.targetPos.y, 0.08, 0.7),
           z: clamp(h.targetPos.z + 0.08, -0.05, 0.54),
         };
-        arm.setTargetPose(target, this.resolveGraspPitch(arm, target, h.targetEuler.x - 0.35), h.targetEuler.z, h.targetEuler.y * 0.3);
+        arm.setTargetPose(
+          target,
+          this.resolveGraspPitch(arm, target, h.targetEuler.x - 0.35),
+          h.targetEuler.z,
+          h.targetEuler.y * 0.3,
+        );
         arm.setFingerAngles(h.fingers);
         arm.setGripperCommand(1 - h.openness);
       }
@@ -1513,30 +1837,64 @@ export class SceneManager {
     if (mode === 'webcam') {
       if (hands.left.detected) {
         const hl = hands.left;
-        const target = { x: clamp(hl.targetPos.x - 0.16, -0.72, 0.14), y: clamp(hl.targetPos.y, 0.04, 0.7), z: clamp(hl.targetPos.z + 0.08, -0.04, 0.56) };
-        leftArm.setTargetPose(target, this.resolveGraspPitch(leftArm, target, hl.targetEuler.x), hl.targetEuler.z, 0);
+        const target = {
+          x: clamp(hl.targetPos.x - 0.16, -0.72, 0.14),
+          y: clamp(hl.targetPos.y, 0.04, 0.7),
+          z: clamp(hl.targetPos.z + 0.08, -0.04, 0.56),
+        };
+        leftArm.setTargetPose(
+          target,
+          this.resolveGraspPitch(leftArm, target, hl.targetEuler.x),
+          hl.targetEuler.z,
+          0,
+        );
         leftArm.setGripperCommand(hl.pinchAmount);
       }
       if (hands.right.detected) {
         const hr = hands.right;
-        const target = { x: clamp(hr.targetPos.x + 0.16, -0.14, 0.72), y: clamp(hr.targetPos.y, 0.04, 0.7), z: clamp(hr.targetPos.z + 0.08, -0.04, 0.56) };
-        rightArm.setTargetPose(target, this.resolveGraspPitch(rightArm, target, hr.targetEuler.x), hr.targetEuler.z, 0);
+        const target = {
+          x: clamp(hr.targetPos.x + 0.16, -0.14, 0.72),
+          y: clamp(hr.targetPos.y, 0.04, 0.7),
+          z: clamp(hr.targetPos.z + 0.08, -0.04, 0.56),
+        };
+        rightArm.setTargetPose(
+          target,
+          this.resolveGraspPitch(rightArm, target, hr.targetEuler.x),
+          hr.targetEuler.z,
+          0,
+        );
         rightArm.setGripperCommand(hr.pinchAmount);
       }
     } else if (mode === 'mouse') {
       if (this.mouseArmMode === 'sync') {
-        const lt = { x: clamp(this.mousePos.x - 0.16, -0.7, 0.06), y: Math.max(0.04, this.mousePos.y), z: this.mousePos.z };
-        const rt = { x: clamp(this.mousePos.x + 0.16, -0.06, 0.7), y: Math.max(0.04, this.mousePos.y), z: this.mousePos.z };
+        const lt = {
+          x: clamp(this.mousePos.x - 0.16, -0.7, 0.06),
+          y: Math.max(0.04, this.mousePos.y),
+          z: this.mousePos.z,
+        };
+        const rt = {
+          x: clamp(this.mousePos.x + 0.16, -0.06, 0.7),
+          y: Math.max(0.04, this.mousePos.y),
+          z: this.mousePos.z,
+        };
         leftArm.setTargetPose(lt, this.resolveGraspPitch(leftArm, lt), 0, 0);
         rightArm.setTargetPose(rt, this.resolveGraspPitch(rightArm, rt), 0, 0);
         leftArm.setGripperCommand(this.mouseGrasp ? 0.96 : 0.06);
         rightArm.setGripperCommand(this.mouseGrasp ? 0.96 : 0.06);
       } else if (this.mouseArmMode === 'left') {
-        const lt = { x: clamp(this.mousePos.x - 0.16, -0.72, 0.12), y: Math.max(0.04, this.mousePos.y), z: this.mousePos.z };
+        const lt = {
+          x: clamp(this.mousePos.x - 0.16, -0.72, 0.12),
+          y: Math.max(0.04, this.mousePos.y),
+          z: this.mousePos.z,
+        };
         leftArm.setTargetPose(lt, this.resolveGraspPitch(leftArm, lt), 0, 0);
         leftArm.setGripperCommand(this.mouseGrasp ? 0.96 : 0.06);
       } else {
-        const rt = { x: clamp(this.mousePos.x + 0.16, -0.12, 0.72), y: Math.max(0.04, this.mousePos.y), z: this.mousePos.z };
+        const rt = {
+          x: clamp(this.mousePos.x + 0.16, -0.12, 0.72),
+          y: Math.max(0.04, this.mousePos.y),
+          z: this.mousePos.z,
+        };
         rightArm.setTargetPose(rt, this.resolveGraspPitch(rightArm, rt), 0, 0);
         rightArm.setGripperCommand(this.mouseGrasp ? 0.96 : 0.06);
       }
@@ -1599,20 +1957,28 @@ export class SceneManager {
       if (hl.detected) {
         energy = Math.max(energy, hl.openness);
         leftArm.setTargetPose(
-          { x: clamp(hl.targetPos.x - 0.16, -0.7, 0.14), y: clamp(hl.targetPos.y + 0.08 + wave * hl.openness, 0.12, 0.76), z: clamp(hl.targetPos.z + 0.08, -0.02, 0.5) },
+          {
+            x: clamp(hl.targetPos.x - 0.16, -0.7, 0.14),
+            y: clamp(hl.targetPos.y + 0.08 + wave * hl.openness, 0.12, 0.76),
+            z: clamp(hl.targetPos.z + 0.08, -0.02, 0.5),
+          },
           Math.PI * 0.52 + hl.targetEuler.x * 0.5,
           hl.targetEuler.z * 1.4,
-          0
+          0,
         );
         leftArm.setPenGlow(true, hl.openness > 0.5 ? 0x38bdf8 : 0xa855f7);
       }
       if (hr.detected) {
         energy = Math.max(energy, hr.openness);
         rightArm.setTargetPose(
-          { x: clamp(hr.targetPos.x + 0.16, -0.14, 0.7), y: clamp(hr.targetPos.y + 0.08 - wave * hr.openness, 0.12, 0.76), z: clamp(hr.targetPos.z + 0.08, -0.02, 0.5) },
+          {
+            x: clamp(hr.targetPos.x + 0.16, -0.14, 0.7),
+            y: clamp(hr.targetPos.y + 0.08 - wave * hr.openness, 0.12, 0.76),
+            z: clamp(hr.targetPos.z + 0.08, -0.02, 0.5),
+          },
           Math.PI * 0.52 + hr.targetEuler.x * 0.5,
           hr.targetEuler.z * 1.4,
-          0
+          0,
         );
         rightArm.setPenGlow(true, hr.openness > 0.5 ? 0xf43f5e : 0xf59e0b);
       }
@@ -1660,11 +2026,7 @@ export class SceneManager {
     rightArm.setPenGlow(true);
   }
 
-  private updateDigitScene(
-    dt: number,
-    mode: ControlMode,
-    hands: Record<HandSide, HandPoseState>
-  ): number {
+  private updateDigitScene(dt: number, mode: ControlMode, hands: Record<HandSide, HandPoseState>): number {
     const poseArm = this.arms[0];
     const penArm = this.arms[1];
     if (!poseArm || !penArm) return this.activeDigit;
@@ -1790,26 +2152,48 @@ export class SceneManager {
   }
 
   public getTaskRewardAndSuccess(): { reward: number; taskSuccess: boolean } {
+    const all = this.objects.objects;
+    const placed = (id: string, zone = 0) => {
+      const o = all.find((o) => o.id === id),
+        z = this.objects.zones[zone];
+      return !!(
+        o?.inTargetZone &&
+        z &&
+        Math.abs(o.mesh.position.x - z.center.x) <= z.halfSize.x &&
+        Math.abs(o.mesh.position.z - z.center.z) <= z.halfSize.y
+      );
+    };
+    const tasks: Partial<Record<SceneId, boolean>> = {
+      'office-vla': placed('office_mug'),
+      'factory-vla': placed('steel_gear'),
+      'dexterous-hand': placed('dex_tomato'),
+      'bimanual-coop': all.some((o) => o.requiresBimanual && o.graspedBySecond && o.mesh.position.y > 0.12),
+      relay: all.some((o) => o.delivered && o.inTargetZone),
+      tower: all.some((o) => o.inTargetZone && o.mesh.position.y > 0.19),
+      sort: all.length > 0 && all.every((o) => placed(o.id, o.label === 'pink' ? 0 : 1)),
+      'claw-arcade': placed('golden_trophy'),
+    };
+    const result = tasks[this.currentSceneId];
+    if (result !== undefined)
+      return { reward: result ? 1 : all.some((o) => o.graspedBy) ? 0.15 : 0, taskSuccess: result };
     const base = this.objects.getTaskRewardAndSuccess();
     if (this.kitchenUnit) {
       const st = this.kitchenUnit.getState();
       const bonus = (st.drawerOpen > 0.5 ? 0.25 : 0) + (st.buttonPressed ? 0.25 : 0);
       const r = Number(Math.min(1, base.reward + bonus).toFixed(3));
-      return { reward: r, taskSuccess: base.taskSuccess || (st.drawerOpen > 0.6 && st.buttonPressed) };
+      return { reward: r, taskSuccess: placed('carrot_01') && st.buttonPressed };
     }
     return base;
   }
 
   public getArcadeState(): ArcadeHudState {
-    const avgVel = this.jerkSamples > 0 ? this.jerkAccumulator / this.jerkSamples : 0;
-    const grade: 'S' | 'A' | 'B' =
-      this.arcadeScore >= 300 && avgVel < 5.5 ? 'S' : this.arcadeScore >= 100 ? 'A' : 'B';
+    const a = this.arena;
     return {
-      active: this.currentSceneId === 'claw-arcade',
-      timeLeftSec: Math.ceil(this.arcadeTimeLeft),
-      score: this.arcadeScore,
-      prizesCollected: this.arcadeScoredIds.size,
-      grade,
+      active: this.game,
+      timeLeftSec: Math.ceil(a.left),
+      score: a.score,
+      prizesCollected: a.count,
+      grade: a.score >= 500 ? 'S' : a.score >= 200 ? 'A' : 'B',
     };
   }
 
@@ -1817,7 +2201,8 @@ export class SceneManager {
    * Renders the main 3D viewport + zero-copy GPU-native Wrist Eye-in-Hand Camera PiP
    * using WebGL setScissor/setViewport (zero GPU->CPU readback stall!).
    */
-  private renderMainAndPip(): void {
+  public renderMainAndPip(): void {
+    this.controls.update();
     const fullW = this.container.clientWidth || 800;
     const fullH = Math.max(1, this.container.clientHeight || 600);
 
@@ -1842,56 +2227,21 @@ export class SceneManager {
     }
   }
 
-  /**
-   * 48x faster RGB observation capture: renders camera directly into a compact 320x180
-   * WebGLRenderTarget (57.6K pixels instead of 2.8M full-screen pixels) without touching
-   * the main display framebuffer.
-   */
-  private renderCameraToJpeg(cam: THREE.Camera): Uint8Array | null {
-    if (!this.captureCtx || !this.captureImgData) return null;
-    const w = this.captureWidth;
-    const h = this.captureHeight;
-
-    const prevRT = this.renderer.getRenderTarget();
-    this.renderer.setRenderTarget(this.captureRT);
-    this.renderer.render(this.scene, cam);
-    this.renderer.readRenderTargetPixels(this.captureRT, 0, 0, w, h, this.captureReadBuf);
-    this.renderer.setRenderTarget(prevRT);
-
-    // Flip vertically (WebGL bottom-up -> Canvas top-down) and apply fast sRGB LUT
-    const dst = this.captureImgData.data;
-    const src = this.captureReadBuf;
-    const lut = this.srgbLut;
-    const rowStride = w * 4;
-    for (let y = 0; y < h; y++) {
-      const srcRow = (h - 1 - y) * rowStride;
-      const dstRow = y * rowStride;
-      for (let x = 0; x < rowStride; x += 4) {
-        dst[dstRow + x] = lut[src[srcRow + x]];
-        dst[dstRow + x + 1] = lut[src[srcRow + x + 1]];
-        dst[dstRow + x + 2] = lut[src[srcRow + x + 2]];
-        dst[dstRow + x + 3] = 255;
-      }
+  public captureDualRgbObservations() {
+    const cams: Record<string, THREE.PerspectiveCamera> = { exterior: this.fixedExteriorCamera };
+    if (this.arms[0]) cams.wrist = this.arms[0].wristCamera;
+    if (this.arms[1]) cams.wrist_right = this.arms[1].wristCamera;
+    // Exclude target guides and grip assistance from training views.
+    const guides = [...Object.values(this.reticles), ...Object.values(this.dropLines), this.lockHaloMesh].filter(
+      (v): v is NonNullable<typeof v> => !!v,
+    );
+    const visible = guides.map((o) => o.visible);
+    try {
+      guides.forEach((o) => (o.visible = false));
+      return this.rig.capture(this.renderer, this.scene, cams);
+    } finally {
+      guides.forEach((o, i) => (o.visible = visible[i]));
     }
-
-    this.captureCtx.putImageData(this.captureImgData, 0, 0);
-    const dataUrl = this.captureCanvas.toDataURL('image/jpeg', 0.78);
-    const base64 = dataUrl.split(',')[1];
-    if (!base64) return null;
-    const bin = atob(base64);
-    const bytes = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-    return bytes;
-  }
-
-  public captureDualRgbObservations(): {
-    exterior: Uint8Array | null;
-    wrist: Uint8Array | null;
-  } {
-    const exterior = this.renderCameraToJpeg(this.fixedExteriorCamera);
-    const primaryArm = this.arms[0];
-    const wrist = primaryArm ? this.renderCameraToJpeg(primaryArm.wristCamera) : null;
-    return { exterior, wrist };
   }
 
   private handleContextLost = (e: Event): void => {
@@ -1906,6 +2256,7 @@ export class SceneManager {
     const w = this.container.clientWidth || 800;
     const h = Math.max(1, this.container.clientHeight || 600);
     this.camera.aspect = w / h;
+    this.camera.fov = Math.min(68, Math.max(44, 46 / this.camera.aspect));
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h);
   };
@@ -1918,7 +2269,7 @@ export class SceneManager {
     disposeObject3D(this.sceneGroup);
     disposeObject3D(this.digitStrokeGroup);
     this.objects.clear();
-    this.captureRT.dispose();
+    this.rig.dispose();
     this.controls.dispose();
     this.renderer.dispose();
   }

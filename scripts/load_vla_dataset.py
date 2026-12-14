@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Inspect and load VLA training episodes exported from WebHand-Teleop.
-Supports .npz, .jsonl, and LeRobot v2.1-compatible .zip bundles (with dual-view
+Supports .npz, .jsonl, and WebHand .zip bundles (with dual-view
 exterior + wrist RGB cameras, 5/6/7-DOF proprioception, absolute & delta actions).
 
 CLI Usage:
@@ -14,7 +14,7 @@ PyTorch / VLA Training Import Example:
     ep = load_lerobot_zip_episode("webhand_kitchen-vla_7dof_30hz_episode_000001.zip")
     # ep["observation.state"]: (T, D_state) float32
     # ep["action"]:            (T, D_action) float32
-    # ep["action_delta"]:      (T, N_arms * 7) float32  # OpenVLA / Octo format
+    # ep["action_delta"]:      (T, N_arms * 7) float32  # displacement, world rotation vector, gripper
     # ep["images_exterior"]:   list[bytes] (JPEG frames)
     # ep["images_wrist"]:      list[bytes] (JPEG frames)
 """
@@ -32,7 +32,7 @@ import numpy as np
 
 
 def load_lerobot_zip_episode(zip_path: str | Path, episode_idx: int = 0) -> dict[str, Any]:
-    """Load an episode from a single- or multi-episode LeRobot v2.1 ZIP bundle."""
+    """Load an episode from a single- or multi-episode WebHand ZIP bundle."""
     path = Path(zip_path)
     with zipfile.ZipFile(path, "r") as zf:
         info = json.loads(zf.read("meta/info.json").decode("utf-8"))
@@ -59,16 +59,22 @@ def load_lerobot_zip_episode(zip_path: str | Path, episode_idx: int = 0) -> dict
                 "timestamps_ms": arrays["timestamps_ms"],
             }
 
-        ext_names = sorted(
-            n for n in zf.namelist()
-            if "observation.images.exterior/" in n and n.endswith(".jpg") and (ep_id in n or len(ep_lines) == 1)
-        )
-        wrist_names = sorted(
-            n for n in zf.namelist()
-            if "observation.images.wrist/" in n and n.endswith(".jpg") and (ep_id in n or len(ep_lines) == 1)
-        )
-        out["images_exterior"] = [zf.read(n) for n in ext_names]
-        out["images_wrist"] = [zf.read(n) for n in wrist_names]
+        records = [json.loads(line) for line in zf.read(f"data/chunk-000/{ep_id}.jsonl").splitlines()]
+        cache = {}
+        def get_image(name):
+            if not name:
+                return None
+            if name not in cache:
+                cache[name] = zf.read(name)
+            return cache[name]
+        rows = [r["observation"] for r in records]
+        for cam in ep_meta.get("metadata", {}).get("cameraNames", ["exterior","wrist"]):
+            out["images_" + cam] = [get_image(r.get("image_refs",{}).get(cam, r.get("image_" + cam))) for r in rows]
+        out["image_times_ms"] = [r.get("image_times_ms", {}) for r in rows]
+        out["camera_poses"] = [r.get("camera_poses", {}) for r in rows]
+        out.setdefault("images_exterior", [])
+        out.setdefault("images_wrist", [])
+
         return out
 
 
@@ -113,7 +119,7 @@ def inspect_zip(path: Path) -> None:
 
 def inspect_jsonl(path: Path) -> None:
     rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
-    print(f"=== RLDS JSONL Episode: {path.name} ({len(rows)} steps) ===")
+    print(f"=== WebHand JSONL Episode: {path.name} ({len(rows)} steps) ===")
     if rows:
         r0 = rows[0]
         print(f"  dof:           {r0.get('dof')}-DOF")

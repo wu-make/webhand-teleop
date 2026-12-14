@@ -4,6 +4,9 @@ export type SceneId =
   | 'factory-vla'
   | 'dexterous-hand'
   | 'bimanual-coop'
+  | 'tower'
+  | 'sort'
+  | 'relay'
   | 'claw-arcade'
   | 'piano-stage'
   | 'gesture-dance'
@@ -78,6 +81,7 @@ export interface ArmTelemetry {
   gripperCommand: number;
   gripperState: number;
   handJoints: number[];
+  targetHandJoints?: number[];
   isGrasping: boolean;
   graspedObjectId: string | null;
 }
@@ -110,6 +114,10 @@ export interface TelemetryFrame {
   arms: ArmTelemetry[];
   objects: ObjectTelemetry[];
   recognizedDigits: { left: number | null; right: number | null };
+  imageTimes?: Record<string, number>;
+  images?: Record<string, string>;
+  cameraPoses?: Record<string, number[]>;
+  inputTimeMs?: number;
   imageExteriorRef?: string;
   imageWristRef?: string;
 }
@@ -129,7 +137,7 @@ export interface EpisodeMetadata {
   durationSec: number;
   taskSuccess: boolean;
   finalReward: number;
-  smoothnessScore: number; // 0-100 trajectory quality score (inverse jerk)
+  smoothnessScore: number; // 0-100 trajectory quality score (joint acceleration heuristic)
   createdAtIso: string;
   includeImages: boolean;
   includeWristImage: boolean;
@@ -139,6 +147,10 @@ export interface EpisodeMetadata {
   actionDim: number;
   deltaActionDim: number;
   armNames: string[];
+  environment?: Record<string, unknown>;
+  cameraNames?: string[];
+  droppedImages?: number;
+  reason?: string;
 }
 
 export interface RecordedEpisode {

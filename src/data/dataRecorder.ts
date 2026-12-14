@@ -10,6 +10,8 @@ import type {
   SceneId,
   TelemetryFrame,
 } from '../types';
+import type { Capture } from './capture';
+import { rotationDelta } from '../core/motion';
 import { SCENES } from '../i18n';
 import { clamp } from '../core/filters';
 
@@ -29,8 +31,9 @@ export interface RecorderStats {
  * Multi-Episode configurable-Hz (5–100 Hz) VLA dataset recorder.
  * Maintains an in-memory Episode Queue so researchers can record batches of trajectories,
  * replay & prune bad demonstrations, and export either individual episodes or a unified
- * multi-episode LeRobot v2.1 dataset archive.
+ * multi-episode WebHand archive.
  */
+export const ready = new WeakMap<RecordedEpisode, Promise<void>>();
 export class VLADataRecorder {
   private recording = false;
   private targetHz = 30;
@@ -50,12 +53,38 @@ export class VLADataRecorder {
   private nextSampleTimeMs = 0;
   private nextImageTimeMs = 0;
   private activeImageBytes = 0;
-  private lastExtRef: string | undefined;
-  private lastWristRef: string | undefined;
+  environment: Record<string, unknown> = {};
+  resolution = [320, 180];
+  inputTimeMs?: number;
+  private refs: Record<string, string> = {};
+  private times: Record<string, number> = {};
+  private poses: Record<string, number[]> = {};
+  private jobs: Promise<void>[] = [];
+  private failed = 0;
+  public get pending() {
+    return this.jobs.length;
+  }
+  public async flush() {
+    await Promise.all(this.jobs);
+  }
+  public onStop?: (ep: RecordedEpisode) => void;
+  public get count() {
+    return this.frames.length;
+  }
+  public get duration() {
+    return (this.frames.at(-1)?.timestampMs ?? 0) / 1000;
+  }
+  public get memory() {
+    return this.activeImageBytes;
+  }
+  public get dropped() {
+    return this.failed;
+  }
 
   private frames: TelemetryFrame[] = [];
   private images = new Map<string, Uint8Array>();
   private queue: RecordedEpisode[] = [];
+  private storedBytes = new WeakMap<RecordedEpisode, number>();
 
   public setTargetHz(hz: number): void {
     this.targetHz = clamp(Math.round(hz), 5, 100);
@@ -106,34 +135,37 @@ export class VLADataRecorder {
   }
 
   public removeEpisode(episodeId: string): void {
+    if (!this.recording && this.episodeId === episodeId) {
+      this.frames = [];
+      this.images = new Map();
+      this.activeImageBytes = 0;
+    }
     this.queue = this.queue.filter((ep) => ep.meta.episodeId !== episodeId);
   }
 
   public clearQueue(): void {
     this.recording = false;
     this.frames = [];
-    this.images.clear();
+    this.images = new Map();
+    this.jobs = [];
     this.activeImageBytes = 0;
     this.queue = [];
   }
 
-  public start(
-    sceneId: SceneId,
-    dof: ArmDOF,
-    controlMode: ControlMode,
-    instruction: string,
-    nowMs: number
-  ): void {
+  public start(sceneId: SceneId, dof: ArmDOF, controlMode: ControlMode, instruction: string, nowMs: number): void {
     this.sceneId = sceneId;
     this.dof = dof;
     this.controlMode = controlMode;
     this.languageInstruction = instruction.trim();
     this.episodeId = `episode_${String(this.episodeCounter).padStart(6, '0')}`;
     this.frames = [];
-    this.images.clear();
+    this.images = new Map();
     this.activeImageBytes = 0;
-    this.lastExtRef = undefined;
-    this.lastWristRef = undefined;
+    this.refs = {};
+    this.times = {};
+    this.poses = {};
+    this.failed = 0;
+    this.jobs = [];
     this.startTimeMs = nowMs;
     this.lastSampleTimeMs = nowMs;
     this.nextSampleTimeMs = nowMs;
@@ -141,17 +173,49 @@ export class VLADataRecorder {
     this.recording = true;
   }
 
-  public stop(): RecordedEpisode | null {
-    if (!this.recording) return this.queue[this.queue.length - 1] ?? this.buildCurrentEpisode();
+  public stop(reason = 'manual'): RecordedEpisode | null {
+    if (!this.recording) return null;
     this.recording = false;
     const ep = this.buildCurrentEpisode();
     if (ep) {
+      ep.meta.reason = reason;
       this.queue.push(ep);
+      const pending = this.jobs;
+      this.jobs = [];
+      ready.set(
+        ep,
+        Promise.all(pending).then(() => {
+          let lost = 0;
+          const missing = new Set<string>();
+          for (const f of ep.frames)
+            for (const [k, v] of Object.entries(f.images ?? {})) {
+              if (!ep.images.has(v)) {
+                missing.add(v);
+                delete f.images![k];
+                delete f.imageTimes?.[k];
+                delete f.cameraPoses?.[k];
+                if (k === 'exterior') f.imageExteriorRef = undefined;
+                if (k === 'wrist') f.imageWristRef = undefined;
+              }
+            }
+          lost = missing.size;
+          ep.meta.droppedImages = lost;
+          let total = 0;
+          for (const b of ep.images.values()) total += b.byteLength;
+          this.storedBytes.set(ep, total);
+          ep.meta.includeImages = ep.images.size > 0;
+          ep.meta.includeWristImage = ep.frames.some((f) => !!f.imageWristRef);
+        }),
+      );
+      this.onStop?.(ep);
       this.episodeCounter++;
     }
     return ep;
   }
 
+  public due(nowMs: number) {
+    return this.recording && nowMs + 0.0001 >= this.nextSampleTimeMs;
+  }
   public maybeSample(
     nowMs: number,
     sceneId: SceneId,
@@ -162,11 +226,12 @@ export class VLADataRecorder {
     recognizedDigits: { left: number | null; right: number | null },
     taskEval: { reward: number; taskSuccess: boolean },
     articulated?: ArticulatedStateTelemetry,
-    captureDualRgb?: () => { exterior: Uint8Array | null; wrist: Uint8Array | null }
+    captureDualRgb?: () => Capture | { exterior: Uint8Array | null; wrist: Uint8Array | null },
   ): boolean {
     if (!this.recording) return false;
     const intervalMs = 1000 / this.targetHz;
-    if (nowMs < this.nextSampleTimeMs) return false;
+    if (!this.due(nowMs)) return false;
+    if (this.frames.length && nowMs <= this.lastSampleTimeMs) return false;
 
     const dtMs = this.frames.length === 0 ? 0 : nowMs - this.lastSampleTimeMs;
     this.lastSampleTimeMs = nowMs;
@@ -174,36 +239,54 @@ export class VLADataRecorder {
 
     const stepIndex = this.frames.length;
     const padIdx = String(stepIndex).padStart(6, '0');
-    let imageExteriorRef: string | undefined;
-    let imageWristRef: string | undefined;
-
-    if (this.includeImages && captureDualRgb) {
-      const shouldCaptureRgb = this.rgbMaxHz === 0 || nowMs >= this.nextImageTimeMs;
-      if (shouldCaptureRgb) {
-        if (this.rgbMaxHz > 0) {
-          const imgInterval = 1000 / this.rgbMaxHz;
-          this.nextImageTimeMs = Math.max(nowMs + imgInterval * 0.25, this.nextImageTimeMs + imgInterval);
-        }
-        const { exterior, wrist } = captureDualRgb();
-        if (exterior && exterior.length > 0) {
-          imageExteriorRef = `images/${this.episodeId}/observation.images.exterior/frame_${padIdx}.jpg`;
-          this.images.set(imageExteriorRef, exterior);
-          this.activeImageBytes += exterior.byteLength;
-          this.lastExtRef = imageExteriorRef;
-        }
-        if (wrist && wrist.length > 0) {
-          imageWristRef = `images/${this.episodeId}/observation.images.wrist/frame_${padIdx}.jpg`;
-          this.images.set(imageWristRef, wrist);
-          this.activeImageBytes += wrist.byteLength;
-          this.lastWristRef = imageWristRef;
-        }
-      } else {
-        // Zero-order hold reference to latest captured RGB frame when proprioception Hz > RGB Hz
-        imageExteriorRef = this.lastExtRef;
-        imageWristRef = this.lastWristRef;
+    const stamp = Number((nowMs - this.startTimeMs).toFixed(3));
+    if (this.includeImages && captureDualRgb && (!this.rgbMaxHz || nowMs + 0.0001 >= this.nextImageTimeMs)) {
+      const period = 1000 / (this.rgbMaxHz || this.targetHz);
+      this.nextImageTimeMs = Math.max(nowMs + period * 0.25, this.nextImageTimeMs + period);
+      const request = captureDualRgb();
+      const asyncCapture = 'result' in request;
+      const names = asyncCapture ? request.cameras : ['exterior', 'wrist'];
+      const images = this.images,
+        refs: Record<string, string> = {};
+      for (const k of names) {
+        refs[k] =
+          'images/' +
+          this.episodeId +
+          '/observation.images.' +
+          k +
+          '/frame_' +
+          padIdx +
+          (k === 'depth_mm' ? '.u16' : '.jpg');
+        this.times[k] = stamp;
       }
+      this.refs = refs;
+      this.poses = asyncCapture ? request.poses : {};
+      const save = (data: Record<string, Uint8Array | null>) => {
+        for (const k of names) {
+          const b = data[k];
+          if (b?.length) {
+            images.set(refs[k], b);
+            if (images === this.images) this.activeImageBytes += b.byteLength;
+          } else if (images === this.images) this.failed++;
+        }
+      };
+      if (asyncCapture) this.jobs.push(request.result.then(save, () => save({})));
+      else save(request);
     }
-
+    const prior = this.frames.at(-1);
+    const sampled = arms.map((a, i) => {
+      const b = prior?.arms[i];
+      const d: ArmTelemetry['deltaEeAction'] = b
+        ? [
+            a.eePosition.x - b.eePosition.x,
+            a.eePosition.y - b.eePosition.y,
+            a.eePosition.z - b.eePosition.z,
+            ...rotationDelta(b.eeQuaternion, a.eeQuaternion),
+            a.gripperCommand,
+          ]
+        : [0, 0, 0, 0, 0, 0, a.gripperCommand];
+      return { ...a, deltaEeAction: d };
+    });
     this.frames.push({
       stepIndex,
       timestampMs: Number((nowMs - this.startTimeMs).toFixed(3)),
@@ -215,21 +298,27 @@ export class VLADataRecorder {
       reward: taskEval.reward,
       taskSuccess: taskEval.taskSuccess,
       articulated,
-      arms,
+      arms: sampled,
       objects,
       recognizedDigits,
-      imageExteriorRef,
-      imageWristRef,
+      images: { ...this.refs },
+      imageTimes: { ...this.times },
+      cameraPoses: { ...this.poses },
+      inputTimeMs: this.inputTimeMs === undefined ? undefined : this.inputTimeMs - this.startTimeMs,
+      imageExteriorRef: this.refs.exterior,
+      imageWristRef: this.refs.wrist,
     });
 
     return true;
   }
 
   public getEstimatedRamMB(): number {
-    let bytes = this.activeImageBytes + this.frames.length * 900;
+    let bytes = this.recording ? this.activeImageBytes + this.frames.length * 2000 : 0;
     for (const ep of this.queue) {
-      bytes += ep.frames.length * 900;
-      for (const buf of ep.images.values()) bytes += buf.byteLength;
+      bytes += ep.frames.length * 2000;
+      const stored = this.storedBytes.get(ep);
+      if (stored !== undefined) bytes += stored;
+      else for (const buf of ep.images.values()) bytes += buf.byteLength;
     }
     return Number((bytes / (1024 * 1024)).toFixed(2));
   }
@@ -237,7 +326,7 @@ export class VLADataRecorder {
   public getStats(nowMs: number): RecorderStats {
     const durationSec =
       this.frames.length > 1
-        ? this.frames[this.frames.length - 1].timestampMs / 1000
+        ? (this.frames[this.frames.length - 1].timestampMs - this.frames[0].timestampMs) / 1000
         : this.recording
           ? Math.max(0, (nowMs - this.startTimeMs) / 1000)
           : 0;
@@ -261,48 +350,47 @@ export class VLADataRecorder {
 
   private computeSmoothnessScore(): number {
     if (this.frames.length < 3) return 100;
-    let accelSum = 0;
-    let samples = 0;
+    let energy = 0,
+      duration = 0;
     for (let i = 1; i < this.frames.length; i++) {
-      const prev = this.frames[i - 1].arms[0]?.jointVelocities;
-      const cur = this.frames[i].arms[0]?.jointVelocities;
-      if (!prev || !cur) continue;
-      for (let j = 0; j < Math.min(prev.length, cur.length); j++) {
-        accelSum += Math.abs(cur[j] - prev[j]);
-        samples++;
-      }
+      const dt = this.frames[i].dtMs / 1000;
+      if (!dt) continue;
+      this.frames[i].arms.forEach((arm, k) =>
+        arm.jointVelocities.forEach((v, j) => {
+          const dv = v - this.frames[i - 1].arms[k].jointVelocities[j];
+          energy += (dv * dv) / dt;
+          duration += dt;
+        }),
+      );
     }
-    const meanDeltaV = samples > 0 ? accelSum / samples : 0;
-    return Math.round(clamp(100 - meanDeltaV * 24, 40, 100));
+    return Math.round(100 / (1 + Math.sqrt(energy / Math.max(0.0001, duration)) / 18));
   }
 
   public buildCurrentEpisode(): RecordedEpisode | null {
     if (this.frames.length === 0) return null;
     const first = this.frames[0];
     const last = this.frames[this.frames.length - 1];
-    const durationSec = Math.max(0.001, last.timestampMs / 1000);
+    const durationSec = Math.max(0.001, (last.timestampMs - first.timestampMs) / 1000);
     const effectiveHz =
-      this.frames.length > 1
-        ? Number(((this.frames.length - 1) / durationSec).toFixed(2))
-        : this.targetHz;
+      this.frames.length > 1 ? Number(((this.frames.length - 1) / durationSec).toFixed(2)) : this.targetHz;
 
     const sceneMeta = SCENES.find((s) => s.id === this.sceneId);
     const armNames = first.arms.map((a) => a.id);
 
     const stateDim = first.arms.reduce(
       (sum, a) => sum + a.jointPositions.length * 2 + 7 + 1 + a.handJoints.length,
-      0
+      0,
     );
     const actionDim = first.arms.reduce(
       (sum, a) => sum + a.targetJointPositions.length + 1 + a.handJoints.length,
-      0
+      0,
     );
     const deltaActionDim = first.arms.length * 7;
     const hasWrist = this.frames.some((f) => Boolean(f.imageWristRef));
 
     const meta: EpisodeMetadata = {
       episodeId: this.episodeId,
-      schemaVersion: 'webhand-vla-3.0',
+      schemaVersion: 'webhand-vla-5.0',
       format: this.format,
       sceneId: this.sceneId,
       dof: this.dof,
@@ -313,14 +401,16 @@ export class VLADataRecorder {
       effectiveHz,
       totalSteps: this.frames.length,
       durationSec: Number(durationSec.toFixed(3)),
-      taskSuccess: this.frames.some((f) => f.taskSuccess),
+      taskSuccess: last.taskSuccess,
       finalReward: last.reward,
       smoothnessScore: this.computeSmoothnessScore(),
       createdAtIso: new Date().toISOString(),
       includeImages: this.images.size > 0,
       includeWristImage: hasWrist,
-      imageWidth: 320,
-      imageHeight: 180,
+      imageWidth: this.resolution[0],
+      imageHeight: this.resolution[1],
+      environment: this.environment,
+      cameraNames: Object.keys(this.refs),
       stateDim,
       actionDim,
       deltaActionDim,
@@ -330,7 +420,7 @@ export class VLADataRecorder {
     return {
       meta,
       frames: [...this.frames],
-      images: new Map(this.images),
+      images: this.images,
     };
   }
 }

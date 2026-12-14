@@ -1,104 +1,88 @@
-# WebHand-Teleop
+# WebHand Teleop
 
-**零安装纯浏览器 5 / 6 / 7-DOF 3D 机械臂隔空手势遥操作平台——集成真实桌面 VLA 双视角采数、腕部手眼相机画中画、多 Episode 轨迹回放、MuJoCo/ROS2 WebSocket 桥接与趣味互动玩法。**
+**[玩一局](https://wu-make.github.io/webhand-teleop/?scene=claw-arcade&lang=zh) · [操控机械臂](https://wu-make.github.io/webhand-teleop/?mode=control&lang=zh) · [录一段双臂示范](https://wu-make.github.io/webhand-teleop/?mode=research&scene=bimanual-coop&dof=7&lang=zh)** &nbsp; / &nbsp; [English](README.md)
 
-[English](./README.md) | [简体中文](./README_CN.md)
+夹爪下面有一颗值 300 分的金星。点一下把它抓起来，移到右边的粉色奖池，再点一下松手。落稳才算数。
 
-[![在线体验](https://img.shields.io/badge/在线体验-GitHub_Pages-0ea5e9?style=flat-square)](https://wu-make.github.io/webhand-teleop/)
-[![TypeScript](https://img.shields.io/badge/TypeScript-5.x-3178c6?style=flat-square)](https://www.typescriptlang.org/)
-[![Three.js](https://img.shields.io/badge/Three.js-WebGL-000000?style=flat-square)](https://threejs.org/)
-[![MediaPipe](https://img.shields.io/badge/MediaPipe-双手21关键点-10b981?style=flat-square)](https://developers.google.com/mediapipe)
-[![VLA Ready](https://img.shields.io/badge/Dataset-LeRobot_v2.1_%7C_NPZ_%7C_RLDS-f59e0b?style=flat-square)](#vla-数据集规范与-python-加载)
-[![License: MIT](https://img.shields.io/badge/License-MIT-64748b?style=flat-square)](./LICENSE)
+[![星际抓娃娃实机网页截图，金星就在五颗彩色扭蛋旁边](docs/arcade-zh.jpg)](https://wu-make.github.io/webhand-teleop/?scene=claw-arcade&lang=zh)
 
-打开 **[wu-make.github.io/webhand-teleop](https://wu-make.github.io/webhand-teleop/)** 即可开箱使用，无需配置 Python、ROS 或 VR 头显。所有手部 21 点视觉追踪、逆运动学求解和数据打包均在本地浏览器运行，摄像头画面不会上传到任何服务器。
+同一台机械臂有三种玩法。在挑战厅，点选物体就能抓取。切到遥操作，可以自己调手腕、肘部和每个关节。进入采集工作室，就能回头查看夹爪闭合那一刻，两只腕部相机各自拍到了什么。
 
-![WebHand-Teleop 7-DOF 厨房 VLA 采集界面与腕部手眼相机画中画](./docs/preview.png)
+浏览器需要支持 WebGL 2。鼠标和触屏都能玩，摄像头按需开启。
 
-| 办公桌面整理（6-DOF VLA） | 工业产线装配（7-DOF VLA） | 60 秒隔空夹娃娃盲盒机 |
-| :---: | :---: | :---: |
-| ![办公室 VLA](./docs/office.png) | ![工厂产线 VLA](./docs/factory.png) | ![夹娃娃机](./docs/claw.png) |
+## 一分钟能做什么
 
-| 双臂 3D 隔空弹钢琴 | 多笔画 0–9 摆数字写字 | 16 自由度五指灵巧手 |
-| :---: | :---: | :---: |
-| ![3D 钢琴](./docs/piano.png) | ![摆数字光板](./docs/digits.png) | ![五指灵巧手](./docs/dexterous.png) |
+| 关卡 | 试试这样玩 |
+| --- | --- |
+| [星际抓娃娃](https://wu-make.github.io/webhand-teleop/?scene=claw-arcade&lang=zh) | 先抓金星，再连续投放扭蛋。间隔够短可以拿连击加分。 |
+| [方块高塔](https://wu-make.github.io/webhand-teleop/?scene=tower&lang=zh) | 第一块落在薄荷色垫子上。下一块瞄准它的顶面，稳定叠到三层就有 600 分。 |
+| [彩色速递](https://wu-make.github.io/webhand-teleop/?scene=sort&lang=zh) | 方盒进粉色盘，圆柱进薄荷色盘。没抓住的货物会从传送带另一头回来。 |
+| [空中接棒](https://wu-make.github.io/webhand-teleop/?scene=relay&lang=zh) | 左臂提起圆柱，移向黄环。等右臂接稳后，点击右侧托盘。 |
 
----
+先在练习模式试手。点「开始挑战」才计时。分享链接带上关卡、初始布局种子、机械臂自由度和待超越的成绩。个人最佳成绩和轨迹留在当前浏览器。相同种子可以复用初始布局，物理仿真的过程仍会受操作影响。
 
-## 面向具身智能 / 机器人科研人员
+## 亲手操控
 
-- **5 / 6 / 7 自由度机械臂实时切换**：一键切换 5-DOF 轻量臂、6-DOF 协作臂与 **7-DOF 冗余机械臂（含真实大臂中段自转关节 `J3`，采用 Rodrigues 零空间解析逆解）**，三种构型 140 组三维位姿实测 IK↔FK 闭环误差均 `< 5e-16 m`。
-- **自由倾斜抓取 + 大前伸工作空间 + 遥操作离合器**：取消垂直锁死，支持**自适应前倾抓取**（近处顶抓、前伸平滑斜抓至 `Z = +0.57 m`）和 `90°–180°` 手动俯仰调节；按住 **`Shift`（离合器）** 可冻结机械臂、把真手收回镜头中央后再继续推进。
-- **零拷贝腕部手眼相机画中画 + 3D 激光定位与锁定反馈**：采用 WebGL 原生 `setScissor` 直接在左下角渲染腕部相机画面（零 GPU→CPU 回读阻塞），配合夹爪垂直 **3D 激光垂线**、进入抓捕半径即亮的 **绿色锁定光环** 与可选 **抓放微音效**，单目 3D 抓取命中率大幅提升。
-- **抗俯仰深度估计 + 250 ms 容错 + 多摄像头切换**：采用掌长/掌宽/掌面三角包络尺度估算手部深度 Z（前倾 55° 时深度漂移 `< 0.2%`），快速甩手丢帧时自动 250 ms 平滑保持，支持笔记本内置/外接多摄像头一键切换。
-- **多 Episode 批量队列 + 3D 轨迹回放质检 + 一键域随机化**：
-  - 按 **5–100 Hz** 连续采集多条 Episode；采用独立 `320×180` 离屏 `WebGLRenderTarget` 采图（像素着色开销降低 **48 倍**），支持**状态高频与图像帧率（10/15/30/Sync FPS）独立解耦**、实时内存（MB）监控与轨迹平滑度评分（`0–100`）；
-  - 每条 Episode 支持一键 **▶ 3D 回放** 拖动时间轴检查、剔除坏轨迹，最后**一键打包合并为完整的 LeRobot v2.1 多集数据集（`.zip`）**，支持在 Chrome / Edge 中直接写入指定本地硬盘文件夹（File System Access API）；
-  - 点击 **域随机化**（或勾选“每次新 Episode 自动随机化”）即可随机扰动桌面工件位置、朝向、抽屉状态与光照色温。
-- **长时间稳定运行 & 全端适配**：场景切换全递归 GPU 显存释放（零泄漏）、WebGL 上下文丢失自动恢复、一键 **「极速画质」** 适配低配笔记本/手机，以及触控板/触屏专用的 **前后深度 Z 滑块**。
-- **可交互铰链物体**：厨房场景内置可拉开的**滑动抽屉（抓银色拉手前拉）**与**按压式电源按钮**，支持多步长程具身任务采集。
-- **WebSocket 实时流桥接（直连 MuJoCo / Isaac Lab / ROS2 / 实体机械臂）**：开启右侧面板 `ws://127.0.0.1:8765` 连接，即可把浏览器实时解算的 `5/6/7-DOF` 关节目标、末端增量动作和 16 自由度灵巧手关节推流到本地 Python 仿真或真实硬件。
+打开[遥操作](https://wu-make.github.io/webhand-teleop/?mode=control&scene=kitchen-vla&lang=zh)。选择鼠标模式后，左右上下移动控制 X、Y，滚轮或 Z 滑块控制前后，按住空格抓取。挑战厅的两次点击操作有自动升降辅助。
 
----
+打开摄像头后，点「校准手势范围」。用十秒钟上下左右移动、靠近和远离摄像头，最后张手、捏合。把手放在最舒服的位置按 **R** 居中。想挪一下胳膊时，按住 **Shift**，调整手的位置后再松开。单臂桌面场景还可以让左手负责深度和旋转，左手捏合时微调右手的平面位置。
 
-## 内置 9 个交互场景（科研 + 玩乐全覆盖）
+可以试试[七轴肘部旋转](https://wu-make.github.io/webhand-teleop/?scene=office-vla&dof=7&mode=control&lang=zh)、[五指灵巧手](https://wu-make.github.io/webhand-teleop/?scene=dexterous-hand&lang=zh)、[工厂装配](https://wu-make.github.io/webhand-teleop/?scene=factory-vla&lang=zh)、[空中写字](https://wu-make.github.io/webhand-teleop/?scene=digit-studio&digit=8&lang=zh)、[双臂钢琴](https://wu-make.github.io/webhand-teleop/?scene=piano-stage&lang=zh)和[手势舞台](https://wu-make.github.io/webhand-teleop/?scene=gesture-dance&lang=zh)。四个挑战场景也能切到遥操作和采集工作室使用。
 
-| # | 场景 | 直达链接 | 亮点说明 |
-| :-: | :--- | :--- | :--- |
-| 1 | **厨房 VLA** | [`?scene=kitchen-vla&dof=7`](https://wu-make.github.io/webhand-teleop/?scene=kitchen-vla&dof=7) | 实木台面、胡萝卜/番茄/青椒/马克杯/勺子/陶瓷碗、**可拉开抽屉**、**按压开关**、腕部画中画 |
-| 2 | **办公室 VLA** | [`?scene=office-vla`](https://wu-make.github.io/webhand-teleop/?scene=office-vla) | 桦木办公桌、笔记本电脑、咖啡杯、杯垫、鼠标、签字笔、笔记本、收纳盒 |
-| 3 | **工厂产线 VLA** | [`?scene=factory-vla&dof=7`](https://wu-make.github.io/webhand-teleop/?scene=factory-vla&dof=7) | 不锈钢工位、传送带、10 齿钢齿轮、黄铜轴销、电池模组、PCB 板、CNC 装配治具 |
-| 4 | **五指灵巧手** | [`?scene=dexterous-hand`](https://wu-make.github.io/webhand-teleop/?scene=dexterous-hand) | 16 自由度五指仿生手实时映射 21 关键点，支持单指屈伸与握拳包络抓取 |
-| 5 | **双臂协同** | [`?scene=bimanual-coop`](https://wu-make.github.io/webhand-teleop/?scene=bimanual-coop) | 左右手同时独立映射双 5/6/7-DOF 机械臂，支持双臂分拣与协同抬杆 |
-| 6 | **隔空夹娃娃机** | [`?scene=claw-arcade`](https://wu-make.github.io/webhand-teleop/?scene=claw-arcade) | 60 秒限时挑战：抓彩色扭蛋（+100分）与金星奖杯（+300分）投入出货口，带 S/A/B 平滑度评级 |
-| 7 | **3D 隔空弹钢琴** | [`?scene=piano-stage`](https://wu-make.github.io/webhand-teleop/?scene=piano-stage) | 双臂敲击 8 个发光琴键（`C4–C5`）实时 WebAudio 复音合成演奏，支持点击琴键试音 |
-| 8 | **机械臂跳舞** | [`?scene=gesture-dance`](https://wu-make.github.io/webhand-teleop/?scene=gesture-dance) | 双臂霓虹光轨、舞台光环与可选节拍伴奏 |
-| 9 | **摆数字 0–9** | [`?scene=digit-studio&digit=4`](https://wu-make.github.io/webhand-teleop/?scene=digit-studio&digit=4) | 0–9 手势识别：左臂灵巧手同步摆姿，右臂采用抬笔/落笔多笔画机制精准书写标准发光数字 |
+**仿真范围**　单目摄像头通过手掌表观大小估计深度。机械臂采用教学模型，Rapier 用近似碰撞体模拟自由物体，抓住后的物体由约束跟随夹爪。仿真成功无法证明真机抓取稳定、无碰撞或可以直接迁移。
 
-点击视口右上角 **「录屏」** 可直接录制 3D 视口高清 `.webm` 短视频一键下载分享。
+## 从示范到数据集
 
----
+[![七轴双臂协同抬起长杆，右侧可选采样率、相机、深度和分卷保存](docs/studio-zh.jpg)](https://wu-make.github.io/webhand-teleop/?mode=research&scene=bimanual-coop&dof=7&lang=zh)
 
-## VLA 数据集规范与 Python 加载
+1. 进入[采集工作室](https://wu-make.github.io/webhand-teleop/?mode=research&scene=bimanual-coop&dof=7&lang=zh)，选好输入方式和任务。自动演示产生的是脚本轨迹，数据里会标记来源。
+2. 第一次建议用 30 Hz 状态、15 Hz 图像。录完一段先回放，查看实际频率和缺图数。如果缺图，先调低分辨率或图像频率。
+3. 选择 **WebHand V5 ZIP** 保存。里面有图像、逐步 JSONL、NumPy 数组和元数据。单独导出 NPZ、CSV 或 JSONL 时不含图像文件。不同规格的示范会分组压成多个子包，使用前先解开最外层。
 
-每条 Episode 同步记录 `(固定外相机 RGB, 腕部相机 RGB, observation.state, action, action_delta, reward, language_instruction)`：
+长时间采集可以在支持目录写入的浏览器里选好文件夹，开启分卷保存。刷新后，已经写完的 ZIP 仍在磁盘上。尚未写完的分卷和内存队列可能丢失。需要休息时点暂停，继续录制会新开一段。
+
+### 跑通一次训练
+
+建议使用独立的 Python 3.11 环境。把下面的 `demo.zip` 换成自己的录制文件，输出路径请使用新名字。
 
 ```bash
-python scripts/load_vla_dataset.py path/to/webhand_dataset_kitchen-vla_7dof_5eps.zip
+python -m pip install -r scripts/requirements-v5.txt
+python scripts/dataset_v5.py check demo.zip
+python scripts/dataset_v5.py lerobot demo.zip --out local-dataset
+python scripts/dataset_v5.py hdf5 demo.zip --out demo.h5
+python scripts/dataset_v5.py zarr demo.zip --out demo.zarr
+python scripts/dataset_v5.py train demo.zip --out policy.pt
 ```
 
-```python
-from scripts.load_vla_dataset import load_lerobot_zip_episode
+LeRobot 命令调用官方库写入 v3 数据集，并在本地重新加载。行为克隆示例用当前状态预测下一步关节指令，只报告训练误差。它不使用视觉和语言输入，也没有评估闭环任务成功率。
 
-ep = load_lerobot_zip_episode("webhand_dataset_kitchen-vla_7dof_5eps.zip", episode_idx=0)
-print("任务指令:", ep["language_instruction"])
-print("本体状态:", ep["observation.state"].shape)   # 7-DOF 单臂为 (T, 22)
-print("增量动作:", ep["action_delta"].shape)        # OpenVLA/Octo 标准 (T, 7)
-print("双视角图像数:", len(ep["images_exterior"]), len(ep["images_wrist"]))
-```
+[数据字段、相机参数、缺帧处理与验证记录](docs/datasets.md)
 
----
+## 在本地运行
 
-## WebSocket 实时桥接本地 MuJoCo / Isaac Lab / ROS2
-
-```bash
-pip install websockets
-python scripts/ws_bridge_receiver.py --port 8765
-```
-
-随后在网页右侧「WebSocket 实时桥接」点击 **连接**，即可将实时关节目标、末端增量与 16 自由度灵巧手数据以自定义频率推送到本地 Python 节点。
-
----
-
-## 本地开发与部署
-
-需要 Node.js 20+（`npm install` 会自动将 MediaPipe WASM 运行时复制到 `public/mediapipe/wasm/`，且 `hand_landmarker.task` 已内置于仓库，国内访问同样零外链依赖）：
+使用 Node 22.12+ 或 Node 24。安装时会把 MediaPipe 运行文件复制到站点目录。摄像头需要 localhost 或 HTTPS。
 
 ```bash
 git clone https://github.com/wu-make/webhand-teleop.git
 cd webhand-teleop
-npm install
+npm ci
 npm run dev
 ```
 
-基于 [MIT License](./LICENSE) 开源，欢迎 Star、Fork 与科研/教学二次开发。
+先在命令行使用的 Python 环境里装好 NumPy，再执行构建和测试。
+
+```bash
+npm run build
+npm test
+npm run test:soak
+npx playwright install chromium
+npm run test:browser
+```
+
+需要查看实时遥测时，运行 `python -m pip install websockets` 和 `python scripts/ws_bridge_receiver.py`，再从网页连接。[接收示例](scripts/ws_bridge_receiver.py)会在本机打印状态，可作为编写仿真适配器的起点，未包含真机驱动。
+
+摄像头画面在本机处理，数据集保存仿真相机画面。[MediaPipe 声明](https://wu-make.github.io/webhand-teleop/licenses/mediapipe-notice.txt)介绍了 SDK 的使用指标。主动连接 WebSocket 后，遥测数据会发送到你指定的地址。
+
+如果遇到抓不住或机械臂突然转向的情况，欢迎[提交问题](https://github.com/wu-make/webhand-teleop/issues)。附上关卡链接、操控方式和预期动作，一段能复现问题的两秒钟录屏就很有帮助。
+
+[MIT 许可证](LICENSE) · [第三方声明](public/licenses/README.txt)

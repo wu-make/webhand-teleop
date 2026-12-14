@@ -1,7 +1,15 @@
 node_modules/
 dist/
 public/mediapipe/wasm/
+public/licenses/*.txt
+!public/licenses/README.txt
 .DS_Store
 *.log
 _verify.*
 tmp_*
+test-results/
+playwright-report/
+__pycache__/
+.venv/
+*.pyc
+_check/

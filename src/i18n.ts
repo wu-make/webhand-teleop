@@ -13,6 +13,41 @@ export interface SceneMeta {
 }
 
 export const SCENES: SceneMeta[] = [
+  ...(
+    [
+      [
+        'tower',
+        '方块高塔',
+        'Stack attack',
+        '在薄荷色垫子上叠方块。每层稳定后得分。',
+        'Stack cubes on the mint pad. Let each layer settle.',
+      ],
+      [
+        'sort',
+        '彩色速递',
+        'Color rush',
+        '把传送带上的货物放到同色托盘。',
+        'Catch the moving parcels and match each color to its tray.',
+      ],
+      [
+        'relay',
+        '空中接棒',
+        'Air relay',
+        '左臂抓起，空中交给右臂，再放进粉色托盘。',
+        'Lift with the left arm. Pass in midair and land on the pink pad.',
+      ],
+    ] as const
+  ).map(([id, zh, en, tip, help]) => ({
+    id,
+    name: { zh, en },
+    shortName: { zh, en },
+    tip: { zh: tip, en: help },
+    description: { zh: tip, en: help },
+    defaultInstruction: { zh: help, en: help },
+    embodimentPrefix: id + '_gripper',
+    vlaReady: true,
+    defaultPip: false,
+  })),
   {
     id: 'kitchen-vla',
     name: { zh: '厨房桌面操作 (VLA)', en: 'Kitchen Tabletop (VLA)' },

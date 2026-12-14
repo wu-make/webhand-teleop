@@ -199,4 +199,4 @@ for (const rel of [
 ]) {
   assert(existsSync(rel) && statSync(rel).size > 1000, `Missing/empty dist asset: ${rel}`);
 }
-console.log('\nALL V4 CHECKS PASSED SUCCESSFULLY.');
+console.log('\nV4 compatibility checks passed.');

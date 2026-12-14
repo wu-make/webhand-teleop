@@ -1,3 +1,4 @@
+import { ready } from './dataRecorder';
 import { zipSync } from 'fflate';
 import type { ExportFormat, RecordedEpisode, TelemetryFrame } from '../types';
 import { buildNpzArchive, encodeNpy } from './npyWriter';
@@ -48,7 +49,7 @@ function flattenStateVector(frame: TelemetryFrame): number[] {
       arm.eeQuaternion.x,
       arm.eeQuaternion.y,
       arm.eeQuaternion.z,
-      arm.eeQuaternion.w
+      arm.eeQuaternion.w,
     );
     vec.push(arm.gripperState);
     if (arm.handJoints.length > 0) {
@@ -64,7 +65,7 @@ function flattenActionVector(frame: TelemetryFrame): number[] {
     vec.push(...arm.targetJointPositions);
     vec.push(arm.gripperCommand);
     if (arm.handJoints.length > 0) {
-      vec.push(...arm.handJoints);
+      vec.push(...(arm.targetHandJoints ?? arm.handJoints));
     }
   }
   return vec;
@@ -94,9 +95,14 @@ function buildFeatureNames(episode: RecordedEpisode): {
     for (let i = 1; i <= dof; i++) stateNames.push(`${p}.q${i}`);
     for (let i = 1; i <= dof; i++) stateNames.push(`${p}.dq${i}`);
     stateNames.push(
-      `${p}.ee_x`, `${p}.ee_y`, `${p}.ee_z`,
-      `${p}.ee_qx`, `${p}.ee_qy`, `${p}.ee_qz`, `${p}.ee_qw`,
-      `${p}.gripper_state`
+      `${p}.ee_x`,
+      `${p}.ee_y`,
+      `${p}.ee_z`,
+      `${p}.ee_qx`,
+      `${p}.ee_qy`,
+      `${p}.ee_qz`,
+      `${p}.ee_qw`,
+      `${p}.gripper_state`,
     );
     for (let i = 0; i < arm.handJoints.length; i++) stateNames.push(`${p}.hand_j${i}`);
 
@@ -104,18 +110,14 @@ function buildFeatureNames(episode: RecordedEpisode): {
     actionNames.push(`${p}.gripper_cmd`);
     for (let i = 0; i < arm.handJoints.length; i++) actionNames.push(`${p}.target_hand_j${i}`);
 
-    deltaActionNames.push(
-      `${p}.dx`, `${p}.dy`, `${p}.dz`,
-      `${p}.droll`, `${p}.dpitch`, `${p}.dyaw`,
-      `${p}.gripper_cmd`
-    );
+    deltaActionNames.push(`${p}.dx`, `${p}.dy`, `${p}.dz`, `${p}.rx`, `${p}.ry`, `${p}.rz`, `${p}.gripper_cmd`);
   }
   return { stateNames, actionNames, deltaActionNames };
 }
 
 /**
  * Serializes RecordedEpisode into genuine NumPy .npz binary tensors (supports 5/6/7-DOF,
- * both absolute joint actions and 7-DOF delta EE actions for OpenVLA/Octo, plus rewards).
+ * absolute joint commands, sampled TCP displacement and rewards).
  */
 export function serializeEpisodeToNpz(episode: RecordedEpisode): Uint8Array {
   const T = episode.frames.length;
@@ -150,10 +152,15 @@ export function serializeEpisodeToNpz(episode: RecordedEpisode): Uint8Array {
       jointVel.set(arm.jointVelocities, (t * nArms + a) * dof);
       eePoses.set(
         [
-          arm.eePosition.x, arm.eePosition.y, arm.eePosition.z,
-          arm.eeQuaternion.x, arm.eeQuaternion.y, arm.eeQuaternion.z, arm.eeQuaternion.w,
+          arm.eePosition.x,
+          arm.eePosition.y,
+          arm.eePosition.z,
+          arm.eeQuaternion.x,
+          arm.eeQuaternion.y,
+          arm.eeQuaternion.z,
+          arm.eeQuaternion.w,
         ],
-        (t * nArms + a) * 7
+        (t * nArms + a) * 7,
       );
       gripperCmds[t * nArms + a] = arm.gripperCommand;
     }
@@ -168,7 +175,7 @@ export function serializeEpisodeToNpz(episode: RecordedEpisode): Uint8Array {
       delta_action_feature_names: deltaActionNames,
     },
     null,
-    2
+    2,
   );
 
   return buildNpzArchive(
@@ -185,12 +192,12 @@ export function serializeEpisodeToNpz(episode: RecordedEpisode): Uint8Array {
     },
     {
       'metadata.json': textEncoder.encode(metaJson),
-    }
+    },
   );
 }
 
 /**
- * Serializes RecordedEpisode into RLDS / Open-X Embodiment JSON Lines (.jsonl).
+ * Serializes RecordedEpisode into WebHand JSON Lines (.jsonl).
  */
 export function serializeEpisodeToJsonl(episode: RecordedEpisode): Uint8Array {
   const lines: string[] = [];
@@ -205,14 +212,20 @@ export function serializeEpisodeToJsonl(episode: RecordedEpisode): Uint8Array {
       dt_ms: fr.dtMs,
       is_first: i === 0,
       is_last: i === total - 1,
-      is_terminal: i === total - 1,
+      is_terminal: i === total - 1 && fr.taskSuccess,
       reward: fr.reward,
       task_success: fr.taskSuccess,
       scene_id: fr.sceneId,
       dof: fr.dof,
       embodiment: episode.meta.embodiment,
       language_instruction: fr.languageInstruction || episode.meta.languageInstruction,
+      input_time_ms: fr.inputTimeMs,
+      control_mode: fr.controlMode,
       observation: {
+        articulated: fr.articulated,
+        image_refs: fr.images,
+        image_times_ms: fr.imageTimes,
+        camera_poses: fr.cameraPoses,
         state: flattenStateVector(fr),
         arms: fr.arms,
         objects: fr.objects,
@@ -263,7 +276,7 @@ export function serializeEpisodeToCsv(episode: RecordedEpisode): Uint8Array {
         ...dv,
         fr.imageExteriorRef ?? '',
         fr.imageWristRef ?? '',
-      ].join(',')
+      ].join(','),
     );
   }
   return textEncoder.encode(rows.join('\n') + '\n');
@@ -314,12 +327,16 @@ export function serializeEpisodeToLeRobotZip(episode: RecordedEpisode): Uint8Arr
     };
   }
 
+  addCameras(features, episode);
   const infoJson = {
-    codebase_version: 'v2.1-webhand',
+    codebase_version: 'webhand-5',
+    convention:
+      'SI, Y up, quaternion xyzw. Delta: previous saved state to current, world rotation vector, current gripper command. Camera: fx fy cx cy + column-major OpenGL camera-to-world.',
     robot_type: episode.meta.embodiment,
     dof: episode.meta.dof,
     fps: episode.meta.targetHz,
     effective_fps: episode.meta.effectiveHz,
+    metadata: episode.meta,
     total_episodes: 1,
     total_frames: episode.meta.totalSteps,
     total_tasks: 1,
@@ -336,6 +353,7 @@ export function serializeEpisodeToLeRobotZip(episode: RecordedEpisode): Uint8Arr
 
   const episodesJsonl =
     JSON.stringify({
+      metadata: episode.meta,
       episode_index: 0,
       episode_id: epId,
       tasks: [episode.meta.languageInstruction],
@@ -363,10 +381,11 @@ export function serializeEpisodeToLeRobotZip(episode: RecordedEpisode): Uint8Arr
 }
 
 /**
- * Packages an entire queue of multiple episodes into one unified LeRobot v2.1 dataset (.zip).
+ * Packages an entire queue of multiple episodes into one unified WebHand V5 dataset (.zip).
  */
 export function serializeMultiEpisodeDatasetZip(episodes: RecordedEpisode[]): Uint8Array {
   if (episodes.length === 1) return serializeEpisodeToLeRobotZip(episodes[0]);
+  if (!episodes.length || groupEpisodes(episodes).length !== 1) throw Error('Incompatible recording schemas');
   const first = episodes[0];
   const { stateNames, actionNames, deltaActionNames } = buildFeatureNames(first);
 
@@ -387,14 +406,25 @@ export function serializeMultiEpisodeDatasetZip(episodes: RecordedEpisode[]): Ui
     reward: { dtype: 'float32', shape: [1] },
   };
   if (episodes.some((e) => e.meta.includeImages)) {
-    features['observation.images.exterior'] = { dtype: 'image', shape: [180, 320, 3], names: ['height', 'width', 'channel'] };
+    features['observation.images.exterior'] = {
+      dtype: 'image',
+      shape: [first.meta.imageHeight, first.meta.imageWidth, 3],
+      names: ['height', 'width', 'channel'],
+    };
   }
   if (episodes.some((e) => e.meta.includeWristImage)) {
-    features['observation.images.wrist'] = { dtype: 'image', shape: [180, 320, 3], names: ['height', 'width', 'channel'] };
+    features['observation.images.wrist'] = {
+      dtype: 'image',
+      shape: [first.meta.imageHeight, first.meta.imageWidth, 3],
+      names: ['height', 'width', 'channel'],
+    };
   }
 
+  addCameras(features, first);
   const infoJson = {
-    codebase_version: 'v2.1-webhand-multi',
+    codebase_version: 'webhand-5',
+    convention:
+      'SI, Y up, quaternion xyzw. Delta: previous saved state to current, world rotation vector, current gripper command. Camera: fx fy cx cy + column-major OpenGL camera-to-world.',
     robot_type: first.meta.embodiment,
     dof: first.meta.dof,
     fps: first.meta.targetHz,
@@ -402,19 +432,19 @@ export function serializeMultiEpisodeDatasetZip(episodes: RecordedEpisode[]): Ui
     total_frames: totalFrames,
     total_tasks: uniqueTasks.length,
     success_rate: Number(
-      (episodes.filter((e) => e.meta.taskSuccess).length / Math.max(1, episodes.length)).toFixed(3)
+      (episodes.filter((e) => e.meta.taskSuccess).length / Math.max(1, episodes.length)).toFixed(3),
     ),
     features,
     created_at: new Date().toISOString(),
   };
 
-  const tasksJsonl =
-    uniqueTasks.map((task, idx) => JSON.stringify({ task_index: idx, task })).join('\n') + '\n';
+  const tasksJsonl = uniqueTasks.map((task, idx) => JSON.stringify({ task_index: idx, task })).join('\n') + '\n';
 
   const episodesJsonl =
     episodes
       .map((ep, idx) =>
         JSON.stringify({
+          metadata: ep.meta,
           episode_index: idx,
           episode_id: ep.meta.episodeId,
           tasks: [ep.meta.languageInstruction],
@@ -425,7 +455,7 @@ export function serializeMultiEpisodeDatasetZip(episodes: RecordedEpisode[]): Ui
           task_success: ep.meta.taskSuccess,
           final_reward: ep.meta.finalReward,
           smoothness_score: ep.meta.smoothnessScore,
-        })
+        }),
       )
       .join('\n') + '\n';
 
@@ -447,6 +477,60 @@ export function serializeMultiEpisodeDatasetZip(episodes: RecordedEpisode[]): Ui
   return zipSync(files, { level: 1 });
 }
 
+function addCameras(features: Record<string, unknown>, ep: RecordedEpisode) {
+  for (const k of ep.meta.cameraNames ?? [])
+    if (k === 'depth_mm')
+      features['observation.depth_mm'] = {
+        dtype: 'uint16-le',
+        shape: [ep.meta.imageHeight, ep.meta.imageWidth],
+        unit: 'mm',
+        invalid: 0,
+      };
+    else
+      features['observation.images.' + k] = {
+        dtype: 'image',
+        shape: [ep.meta.imageHeight, ep.meta.imageWidth, 3],
+        names: ['height', 'width', 'channel'],
+      };
+}
+export function groupEpisodes(eps: RecordedEpisode[]) {
+  const groups = new Map<string, RecordedEpisode[]>();
+  for (const e of eps) {
+    const m = e.meta;
+    const key = JSON.stringify([
+      m.embodiment,
+      m.dof,
+      m.armNames,
+      m.stateDim,
+      m.actionDim,
+      m.targetHz,
+      m.imageWidth,
+      m.imageHeight,
+      m.cameraNames,
+      m.includeImages,
+      m.environment?.physics,
+    ]);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key)!.push(e);
+  }
+  return [...groups.values()];
+}
+async function packed(eps: RecordedEpisode[]): Promise<Uint8Array> {
+  await Promise.all(eps.map((ep) => ready.get(ep)));
+  const worker = new Worker(new URL('./package.worker.ts', import.meta.url), { type: 'module' });
+  return new Promise((resolve, reject) => {
+    worker.onmessage = ({ data }) => {
+      worker.terminate();
+      if (data.error) reject(new Error(data.error));
+      else resolve(new Uint8Array(data));
+    };
+    worker.onerror = (e) => {
+      worker.terminate();
+      reject(Error(e.message));
+    };
+    worker.postMessage(eps);
+  });
+}
 export interface SaveResult {
   filename: string;
   byteLength: number;
@@ -455,12 +539,13 @@ export interface SaveResult {
 
 export async function exportMultiEpisodeDataset(
   episodes: RecordedEpisode[],
-  dirHandle: FileSystemDirectoryHandleLike | null
+  dirHandle: FileSystemDirectoryHandleLike | null,
 ): Promise<SaveResult> {
-  const bytes = serializeMultiEpisodeDatasetZip(episodes);
-  const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+  const bytes = await packed(episodes);
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 23);
   const first = episodes[0];
-  const filename = `webhand_dataset_${first.meta.sceneId}_${first.meta.dof}dof_${episodes.length}eps_${stamp}.zip`;
+  const label = groupEpisodes(episodes).length > 1 ? 'mixed-groups' : first.meta.sceneId;
+  const filename = `webhand_dataset_${label}_${first.meta.dof}dof_${episodes.length}eps_${first.meta.episodeId}_${stamp}.zip`;
 
   if (dirHandle) {
     try {
@@ -491,9 +576,10 @@ export async function exportMultiEpisodeDataset(
 export async function exportEpisode(
   episode: RecordedEpisode,
   format: ExportFormat,
-  dirHandle: FileSystemDirectoryHandleLike | null
+  dirHandle: FileSystemDirectoryHandleLike | null,
 ): Promise<SaveResult> {
-  const stamp = episode.meta.createdAtIso.replace(/[:.]/g, '-').slice(0, 19);
+  await ready.get(episode);
+  const stamp = episode.meta.createdAtIso.replace(/[:.]/g, '-').slice(0, 23);
   const baseName = `webhand_${episode.meta.sceneId}_${episode.meta.dof}dof_${episode.meta.targetHz}hz_${episode.meta.episodeId}_${stamp}`;
 
   let bytes: Uint8Array;
@@ -501,7 +587,7 @@ export async function exportEpisode(
   let mime: string;
 
   if (format === 'lerobot-zip') {
-    bytes = serializeEpisodeToLeRobotZip(episode);
+    bytes = await packed([episode]);
     ext = 'zip';
     mime = 'application/zip';
   } else if (format === 'npz') {

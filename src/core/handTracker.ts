@@ -10,11 +10,26 @@ import {
 } from './gestureRecognition';
 
 const HAND_CONNECTIONS: [number, number][] = [
-  [0, 1], [1, 2], [2, 3], [3, 4],
-  [0, 5], [5, 6], [6, 7], [7, 8],
-  [5, 9], [9, 10], [10, 11], [11, 12],
-  [9, 13], [13, 14], [14, 15], [15, 16],
-  [13, 17], [17, 18], [18, 19], [19, 20],
+  [0, 1],
+  [1, 2],
+  [2, 3],
+  [3, 4],
+  [0, 5],
+  [5, 6],
+  [6, 7],
+  [7, 8],
+  [5, 9],
+  [9, 10],
+  [10, 11],
+  [11, 12],
+  [9, 13],
+  [13, 14],
+  [14, 15],
+  [15, 16],
+  [13, 17],
+  [17, 18],
+  [18, 19],
+  [19, 20],
   [0, 17],
 ];
 
@@ -60,6 +75,96 @@ export class HandTracker {
   private overlayCtx: CanvasRenderingContext2D | null;
   private stream: MediaStream | null = null;
   private lastVideoTime = -1;
+  private worker?: Worker;
+  private busy = false;
+  private session = 0;
+  public inferenceMs = 0;
+  public lastInput = 0;
+  public get cameraFps() {
+    return this.stream?.getVideoTracks()[0]?.getSettings().frameRate ?? 0;
+  }
+  public get backend() {
+    return this.worker ? 'Worker' : 'Local';
+  }
+  private spans = { x: 0.4, y: 0.36, z: 0.24, open: 0, closed: 1 };
+  private calibration?: number[][];
+  private recovering = { left: -1, right: -1 };
+  public setPinchFilter(s: number) {
+    for (const f of Object.values(this.pinchFilters)) f.setParams(5 - 4 * s, 0.18);
+  }
+  public calibrate(start: boolean) {
+    if (start) {
+      this.calibration = [];
+      return false;
+    }
+    const a = this.calibration;
+    this.calibration = undefined;
+    if (!a || a.length < 20) return false;
+    const quant = (i: number, f: number) =>
+      a.map((row) => row[i]).sort((x, y) => x - y)[Math.floor((a.length - 1) * f)];
+    const range = (i: number) => quant(i, 0.96) - quant(i, 0.04);
+    if (range(0) < 0.12 || range(1) < 0.1 || range(2) < 0.035 || range(3) < 0.3) return false;
+    this.spans = {
+      x: clamp(range(0) / 2, 0.16, 0.5),
+      y: clamp(range(1) / 2, 0.14, 0.42),
+      z: clamp(range(2) / 2, 0.055, 0.3),
+      open: quant(3, 0.04),
+      closed: quant(3, 0.96),
+    };
+    const mid = (i: number) => (quant(i, 0.96) + quant(i, 0.04)) / 2;
+    this.centerOffset = { x: mid(0), y: mid(1), palmSize: mid(2) };
+    try {
+      localStorage.setItem('wh-fit-v5', JSON.stringify([this.spans, this.centerOffset]));
+    } catch {}
+    return true;
+  }
+  private async workerStart() {
+    if (
+      typeof Worker === 'undefined' ||
+      typeof createImageBitmap === 'undefined' ||
+      typeof OffscreenCanvas === 'undefined'
+    )
+      return false;
+    try {
+      const w = new Worker(new URL('./vision.worker.ts', import.meta.url));
+      return await new Promise<boolean>((resolve) => {
+        const fail = () => {
+          clearTimeout(timer);
+          w.terminate();
+          this.busy = false;
+          if (this.worker === w) {
+            this.worker = undefined;
+            void this.ensureModelLoaded(true);
+          }
+          resolve(false);
+        };
+        const timer = setTimeout(fail, 18000);
+        w.onerror = fail;
+        w.onmessage = ({ data }) => {
+          if (data.ready) {
+            clearTimeout(timer);
+            this.worker = w;
+            this.status.modelLoaded = true;
+            this.status.loading = false;
+            resolve(true);
+            return;
+          }
+          if (data.error) {
+            fail();
+            return;
+          }
+          this.busy = false;
+          if (!this.status.cameraActive || data.session !== this.session || performance.now() - data.at > 250)
+            return;
+          this.inferenceMs = data.ms;
+          this.consume(data.result, data.at);
+        };
+        w.postMessage({ base: new URL('./mediapipe/', document.baseURI).href });
+      });
+    } catch {
+      return false;
+    }
+  }
 
   public mirrored = true;
   public workspaceGain = 1.0;
@@ -108,6 +213,15 @@ export class HandTracker {
     this.videoEl = videoEl;
     this.overlayCanvas = overlayCanvas;
     this.overlayCtx = overlayCanvas.getContext('2d');
+    try {
+      const [sp, ctr] = JSON.parse(localStorage.getItem('wh-fit-v5') || '[]');
+      if (sp?.x > 0 && sp.y > 0 && sp.z > 0 && sp.closed > sp.open && Number.isFinite(ctr?.palmSize)) {
+        this.spans = sp;
+        this.centerOffset = ctr;
+      }
+    } catch {}
+    this.setFilterStrength(0.45);
+    this.setPinchFilter(0.45);
   }
 
   private createDefaultHand(side: HandSide, pos: Vec3): HandPoseState {
@@ -159,7 +273,7 @@ export class HandTracker {
   }
 
   public recenter(): void {
-    const sample = this.lastRawPalm.right ?? this.lastRawPalm.left;
+    const sample = this.lastRawPalm[this.lastSeenMs.right >= this.lastSeenMs.left ? 'right' : 'left'];
     if (sample) {
       this.centerOffset = { x: sample.x, y: sample.y, palmSize: clamp(sample.s, 0.11, 0.36) };
     } else {
@@ -169,19 +283,14 @@ export class HandTracker {
     this.posFilters.right.reset();
   }
 
-  public async ensureModelLoaded(): Promise<boolean> {
-    if (this.landmarker) return true;
+  public async ensureModelLoaded(skipWorker = false): Promise<boolean> {
+    if (this.worker || this.landmarker) return true;
+    if (!skipWorker && (await this.workerStart())) return true;
     this.status.loading = true;
     this.status.error = null;
 
-    const wasmPaths = [
-      './mediapipe/wasm',
-      'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision/wasm',
-    ];
-    const modelPaths = [
-      './mediapipe/hand_landmarker.task',
-      'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task',
-    ];
+    const wasmPaths = ['./mediapipe/wasm'];
+    const modelPaths = ['./mediapipe/hand_landmarker.task'];
 
     let vision = null;
     let lastErr: unknown = null;
@@ -279,6 +388,17 @@ export class HandTracker {
   }
 
   public stopCamera(): void {
+    this.session++;
+    this.lastVideoTime = -1;
+    this.calibration = undefined;
+    for (const k of ['left', 'right'] as const) {
+      this.posFilters[k].reset();
+      this.eulerFilters[k].reset();
+      this.pinchFilters[k].reset();
+    }
+    this.lastRawPalm = { left: null, right: null };
+    this.lastInput = 0;
+    this.busy = false;
     if (this.stream) {
       for (const track of this.stream.getTracks()) track.stop();
       this.stream = null;
@@ -296,7 +416,14 @@ export class HandTracker {
   }
 
   public update(nowMs: number): void {
-    if (!this.status.cameraActive || !this.landmarker || this.videoEl.readyState < 2) {
+    if (nowMs - this.lastInput > this.lossGraceMs) {
+      this.status.fps = 0;
+      if (this.hands.left.detected || this.hands.right.detected) {
+        this.hands.left.detected = this.hands.right.detected = false;
+        this.drawOverlay();
+      }
+    }
+    if (!this.status.cameraActive || this.busy || this.videoEl.readyState < 2) {
       return;
     }
     if (this.videoEl.currentTime === this.lastVideoTime) {
@@ -304,7 +431,33 @@ export class HandTracker {
     }
     this.lastVideoTime = this.videoEl.currentTime;
 
+    if (this.worker) {
+      const worker = this.worker,
+        session = this.session;
+      this.busy = true;
+      void createImageBitmap(this.videoEl)
+        .then((bitmap) => {
+          if (session !== this.session || worker !== this.worker) {
+            bitmap.close();
+            this.busy = false;
+            return;
+          }
+          worker.postMessage({ bitmap, at: nowMs, session }, [bitmap]);
+        })
+        .catch(() => {
+          this.busy = false;
+        });
+      return;
+    }
+    if (!this.landmarker) return;
+    const begin = performance.now();
     const result = this.landmarker.detectForVideo(this.videoEl, nowMs);
+    this.inferenceMs = performance.now() - begin;
+    this.consume(result, nowMs);
+  }
+
+  private consume(result: ReturnType<HandLandmarker['detectForVideo']>, nowMs: number) {
+    this.lastInput = nowMs;
 
     this.fpsCounter++;
     if (nowMs - this.fpsWindowStart >= 600) {
@@ -331,10 +484,21 @@ export class HandTracker {
       if (!this.mirrored) {
         side = rawName === 'left' ? 'left' : 'right';
       }
+      const dist = (s: HandSide) => {
+        const prev = this.hands[s].landmarks[0];
+        return prev && nowMs - this.lastSeenMs[s] < 240 ? Math.hypot(prev.x - lm[0].x, prev.y - lm[0].y) : 1;
+      };
+      const alt = side === 'left' ? 'right' : 'left';
+      if (!seen[alt] && dist(alt) < 0.14 && dist(alt) + 0.08 < dist(side)) side = alt;
       if (seen[side]) {
         side = side === 'left' ? 'right' : 'left';
       }
       seen[side] = true;
+      if (!this.hands[side].detected && this.lastSeenMs[side] > 0) {
+        this.recovering[side] = nowMs;
+        this.eulerFilters[side].reset(this.hands[side].targetEuler);
+        this.pinchFilters[side].reset(this.hands[side].pinchAmount);
+      }
       this.lastSeenMs[side] = nowMs;
 
       const px = (lm[0].x + lm[5].x + lm[9].x + lm[17].x) / 4;
@@ -342,22 +506,31 @@ export class HandTracker {
       const palmSize = computeTiltInvariantPalmScale(lm);
       this.lastRawPalm[side] = { x: px, y: py, s: palmSize };
 
-      const gain = this.workspaceGain;
+      const gain = this.workspaceGain,
+        spans = this.spans;
       const normX = (this.mirrored ? this.centerOffset.x - px : px - this.centerOffset.x) * 2.0;
       const normY = (this.centerOffset.y - py) * 2.0;
       const normZ = (palmSize - this.centerOffset.palmSize) * 2.9;
 
       const rawTarget: Vec3 = {
-        x: clamp(normX * 0.48 * gain, -0.62, 0.62),
-        y: clamp(0.28 + normY * 0.36 * gain, 0.035, 0.7),
-        z: clamp(0.2 + normZ * 0.36 * gain, -0.1, 0.54),
+        x: clamp((normX * 0.48 * gain * 0.4) / spans.x, -0.62, 0.62),
+        y: clamp(0.28 + (normY * 0.36 * gain * 0.36) / spans.y, 0.035, 0.7),
+        z: clamp(0.2 + (normZ * 0.36 * gain * 0.24) / spans.z, -0.1, 0.54),
       };
 
       const filteredPos = this.posFilters[side].filter(rawTarget, nowSec);
       const rawEuler = computePalmEuler(wlm, this.mirrored);
       const filteredEuler = this.eulerFilters[side].filter(rawEuler, nowSec);
 
-      const rawPinch = computePinchAmount(wlm);
+      const amount = computePinchAmount(wlm);
+      if (i === 0) this.calibration?.push([px, py, palmSize, amount]);
+      const rawPinch = clamp((amount - spans.open) / (spans.closed - spans.open), 0, 1);
+      if (this.recovering[side] >= 0) {
+        const u = clamp((nowMs - this.recovering[side]) / 220, 0, 1);
+        for (const key of ['x', 'y', 'z'] as const)
+          filteredPos[key] = this.hands[side].targetPos[key] * (1 - u) + filteredPos[key] * u;
+        if (u >= 1) this.recovering[side] = -1;
+      }
       const filteredPinch = clamp(this.pinchFilters[side].filter(rawPinch, nowSec), 0, 1);
 
       const fingers = extractFingerAngles(wlm);

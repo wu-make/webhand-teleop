@@ -1,151 +1,88 @@
-# WebHand-Teleop
+# WebHand Teleop
 
-**Zero-install browser teleoperation for 5 / 6 / 7-DOF 3D robotic arms, 16-DOF dexterous hands, dual-camera VLA dataset collection, and MuJoCo / ROS2 WebSocket streaming.**
+**[Play a round](https://wu-make.github.io/webhand-teleop/?scene=claw-arcade&lang=en) · [Drive an arm](https://wu-make.github.io/webhand-teleop/?mode=control&lang=en) · [Record a demonstration](https://wu-make.github.io/webhand-teleop/?mode=research&scene=bimanual-coop&dof=7&lang=en)** &nbsp; / &nbsp; [简体中文](README_CN.md)
 
-[English](./README.md) | [简体中文](./README_CN.md)
+There's a gold star worth 300 points right under the claw. Pick it up, move over the pink tray and let go. You have a minute.
 
-[![Live Studio](https://img.shields.io/badge/Live_Studio-GitHub_Pages-0ea5e9?style=flat-square)](https://wu-make.github.io/webhand-teleop/)
-[![TypeScript](https://img.shields.io/badge/TypeScript-5.x-3178c6?style=flat-square)](https://www.typescriptlang.org/)
-[![Three.js](https://img.shields.io/badge/Three.js-WebGL-000000?style=flat-square)](https://threejs.org/)
-[![MediaPipe](https://img.shields.io/badge/MediaPipe-Dual_Hand_21--LM-10b981?style=flat-square)](https://developers.google.com/mediapipe)
-[![VLA Ready](https://img.shields.io/badge/Dataset-LeRobot_v2.1_%7C_NPZ_%7C_RLDS-f59e0b?style=flat-square)](#vla-dataset-format--python-loading)
-[![License: MIT](https://img.shields.io/badge/License-MIT-64748b?style=flat-square)](./LICENSE)
+[![Cosmic Claw running in the browser. A six-axis arm reaches over five capsules and a gold star.](public/cover.jpg)](https://wu-make.github.io/webhand-teleop/?scene=claw-arcade&lang=en)
 
-Open **[wu-make.github.io/webhand-teleop](https://wu-make.github.io/webhand-teleop/)** in Chrome, Edge, or Safari to start teleoperating immediately. No Python environment, VR headset, or ROS installation is required — all hand-landmark inference, analytic kinematics, and dataset serialization run locally in your browser, and webcam frames never leave your machine.
+The same robot runs in all three workspaces. Arcade helps you land a grab with a tap. Control gives you the wrist, the elbow and individual joints. Studio records the scene, including what each wrist camera saw when the gripper closed.
 
-![WebHand-Teleop 7-DOF Kitchen VLA Studio with Wrist Eye-in-Hand PiP](./docs/preview.png)
+WebGL 2 is required. A mouse or touchscreen is enough. The webcam is optional.
 
-| Office Desk VLA (6-DOF) | Factory Assembly VLA (7-DOF) | 60s Claw Machine Arcade |
-| :---: | :---: | :---: |
-| ![Office VLA](./docs/office.png) | ![Factory VLA](./docs/factory.png) | ![Claw Arcade](./docs/claw.png) |
+## Four ways to spend a minute
 
-| Dual-Arm 3D Air-Piano | Multi-Stroke Digits (0–9) | 5-Finger Dexterous Hand (16-DOF) |
-| :---: | :---: | :---: |
-| ![3D Piano](./docs/piano.png) | ![Digit Studio](./docs/digits.png) | ![Dexterous Hand](./docs/dexterous.png) |
+| Challenge | First move |
+| --- | --- |
+| [Cosmic Claw](https://wu-make.github.io/webhand-teleop/?scene=claw-arcade&lang=en) | Tap a capsule, then the pink tray. Wait for the object to settle. Quick consecutive deliveries earn a combo. |
+| [Stack Attack](https://wu-make.github.io/webhand-teleop/?scene=tower&lang=en) | Drop a block on the mint pad. Aim the next one at the top face of the first. A stable three-storey stack scores 600. |
+| [Color Rush](https://wu-make.github.io/webhand-teleop/?scene=sort&lang=en) | Match boxes to the pink tray and cylinders to the mint tray before they loop around. |
+| [Air Relay](https://wu-make.github.io/webhand-teleop/?scene=relay&lang=en) | Lift a baton on the left and move to the gold ring. Wait for the second arm to take it before dropping it on the right. |
 
----
+Try a move in practice, then press **Start run**. Share sends a link with the scene, seed, arm configuration and score to beat. Your personal best and its ghost trail stay in this browser. A daily seed fixes the starting layout, not the exact outcome of a physics simulation.
 
-## Why Use WebHand-Teleop?
+## Drive it yourself
 
-| Need | Traditional Teleop / Sim Setup | WebHand-Teleop |
-| :--- | :--- | :--- |
-| **Setup time** | Hours of CUDA / Isaac / ROS / VR driver config | **0 seconds** — open a single static URL |
-| **Input hardware** | Quest VR, SpaceMouse, or leader-follower arm | **Any laptop webcam** (dual-hand 21-point) or mouse |
-| **VLA training data** | Custom scripts per simulator | **Dual-camera RGB (Exterior + Wrist)** + `action_delta` + `reward` exported straight to **LeRobot v2.1 `.zip` / `.npz` / RLDS `.jsonl`** |
-| **External sim / hardware** | Separate hand-tracking stack | **Built-in WebSocket stream (`ws://127.0.0.1:8765`)** for MuJoCo, Isaac Lab, ROS2, or SO-100 / UR5 |
-| **Reliability offline / in CN** | External CDN failures on WASM/models | **Self-hosted MediaPipe WASM + `hand_landmarker.task`** on the same origin |
+Open [Control](https://wu-make.github.io/webhand-teleop/?mode=control&scene=kitchen-vla&lang=en). Choose **Mouse** to steer in X/Y, scroll or use the Z slider to change depth, and hold Space to grip. This differs from the two-tap arcade controls.
 
----
+With **Start Camera**, move a hand left, right, up, down, near and far during the 10-second fit. Finish with an open hand and a pinch. Press **R** at a comfortable centre. Hold **Shift** to reposition your hand without dragging the arm with it. For single-arm tabletop tasks, the two-hand option assigns depth and roll to the left hand. Pinch with that hand for fine X/Y adjustments.
 
-## For Embodied AI & Robotics Researchers
+Try [seven-axis elbow control](https://wu-make.github.io/webhand-teleop/?scene=office-vla&dof=7&mode=control&lang=en), [the dexterous hand](https://wu-make.github.io/webhand-teleop/?scene=dexterous-hand&mode=control), [a factory bench](https://wu-make.github.io/webhand-teleop/?scene=factory-vla&mode=control), [air writing](https://wu-make.github.io/webhand-teleop/?scene=digit-studio&digit=8), [the piano](https://wu-make.github.io/webhand-teleop/?scene=piano-stage) or [the dance stage](https://wu-make.github.io/webhand-teleop/?scene=gesture-dance). The four arcade scenes also open in Control and Studio.
 
-- **Selectable 5-DOF, 6-DOF, and 7-DOF Kinematics**: Switch on the fly between compact 5-DOF arms, standard 6-DOF cobots, and **7-DOF redundant arms with an articulated upper-arm swivel joint (`J3`)** solved via exact analytic Rodrigues null-space decomposition (automated test suite verifies `< 5e-16 m` FK/IK round-trip error across 140 poses per DOF).
-- **Free-Angle Tilted Grasping + Extended Reach + Clutch**: Adaptive approach-pitch scheduling smoothly transitions from top-down grasping near the base to forward-tilted side grasping (reaching out to `Z = +0.57 m`), with a `90°–180°` manual pitch slider and **`Shift` teleop clutch** to reposition your hand without disturbing the arm.
-- **Live Wrist Eye-in-Hand Camera PiP (Zero-Copy WebGL)**: Toggle a native GPU `setScissor` Picture-in-Picture feed from the tool-flange camera — zero GPU→CPU readback stall, plus a **3D vertical laser drop-line**, **green target-lock halo**, and optional **WebAudio tactile grasp SFX** for effortless depth alignment.
-- **Tilt-Invariant Hand Depth & 250 ms Dropout Grace**: Estimates hand depth from the palm length/width/area envelope (`< 0.2%` drift even at 55° forward pitch), holds smoothly across momentary motion-blur frames, and supports **multi-webcam switching**.
-- **Multi-Episode Dataset Queue, 3D Replay & Domain Randomization**:
-  - Record batches of episodes at **5–100 Hz** with **48× faster `320×180` offscreen `WebGLRenderTarget` RGB capture**, independent RGB frame-rate decoupling (`10 / 15 / 30 / Sync Hz`), live RAM footprint telemetry, and automatic trajectory smoothness scoring (`0–100`).
-  - Click **▶ Replay** on any queued episode to scrub and inspect the 3D trajectory, drop bad demonstrations, or **Export All** into one unified multi-episode LeRobot v2.1 `.zip` written directly into a chosen local folder via the **File System Access API**.
-  - Click **Randomize** (or enable **Auto Domain-Randomize per Episode**) to perturb tabletop object placements, yaw angles, drawer states, and lighting temperature between demonstrations.
-- **Built for Long Sessions & Any Hardware**: Recursive Three.js geometry/material/texture disposal across scene switches (zero GPU memory leak), `webglcontextlost` recovery, one-click **Fast GPU** mode for weak laptops/mobile, and a touch/trackpad **Depth Z slider**.
-- **Articulated Kitchen Objects**: Beyond free rigid bodies, the Kitchen VLA bench includes a sliding **pull-out drawer** (grasp silver handle and pull along `+Z`) and a **tactile power button** for multi-step LIBERO/RLBench-style tasks.
-- **Real-Time WebSocket Bridge (`MuJoCo / Isaac Lab / ROS2`)**: Connect to `ws://127.0.0.1:8765` to stream live joint positions, target commands, EE poses, 7-DOF delta actions, and 16-DOF finger angles directly into local simulators or physical arms.
+**Simulation limits.** Monocular depth is inferred from apparent palm size. The arm geometry is educational. Rapier simulates free props with approximate colliders. Held props follow a grasp constraint. A successful lift here does not establish force closure, collision clearance or transfer to real hardware.
 
----
+## Datasets
 
-## Nine Interactive Scenes
+[![Studio with two seven-axis arms, recording controls and camera options](docs/studio-en.jpg)](https://wu-make.github.io/webhand-teleop/?mode=research&scene=bimanual-coop&dof=7&lang=en)
 
-| # | Scene | Deep Link | Highlights |
-| :-: | :--- | :--- | :--- |
-| 1 | **Kitchen VLA** | [`?scene=kitchen-vla&dof=7`](https://wu-make.github.io/webhand-teleop/?scene=kitchen-vla&dof=7) | Oak counter, carrot, tomato, pepper, mug, spoon, bowl, **pull-out drawer**, **power button**, Wrist PiP |
-| 2 | **Office Desk VLA** | [`?scene=office-vla`](https://wu-make.github.io/webhand-teleop/?scene=office-vla) | Birch desk, laptop, coffee mug, cork coaster, wireless mouse, pen, notebook, organizer tray |
-| 3 | **Factory Assembly VLA** | [`?scene=factory-vla&dof=7`](https://wu-make.github.io/webhand-teleop/?scene=factory-vla&dof=7) | Steel bench, conveyor belt, 10-tooth steel gear, brass shaft, battery cell, PCB, CNC fixture |
-| 4 | **5-Finger Dexterous Hand** | [`?scene=dexterous-hand`](https://wu-make.github.io/webhand-teleop/?scene=dexterous-hand) | 16-DOF bionic hand retargeted in real time from 21 hand landmarks; power wrap-grasp & individual curl |
-| 5 | **Bimanual Dual-Arm** | [`?scene=bimanual-coop`](https://wu-make.github.io/webhand-teleop/?scene=bimanual-coop) | Simultaneous Left/Right hand mapping to dual 5/6/7-DOF arms; sorting & two-arm bar lifting |
-| 6 | **60s Claw Machine Arcade** | [`?scene=claw-arcade`](https://wu-make.github.io/webhand-teleop/?scene=claw-arcade) | Arcade cabinet with blind-box capsules (+100), Golden Trophy (+300), countdown timer & S/A/B smoothness grade |
-| 7 | **3D Air-Piano Stage** | [`?scene=piano-stage`](https://wu-make.github.io/webhand-teleop/?scene=piano-stage) | Dual arms striking 8 glowing octave keys (`C4–C5`) with WebAudio polyphonic synthesis |
-| 8 | **Gesture Choreography** | [`?scene=gesture-dance`](https://wu-make.github.io/webhand-teleop/?scene=gesture-dance) | Dual neon light-wands, 3D ribbon trails, stage spotlights & optional procedural synth beat |
-| 9 | **Multi-Stroke Digits 0–9** | [`?scene=digit-studio&digit=4`](https://wu-make.github.io/webhand-teleop/?scene=digit-studio&digit=4) | Real-time `0–9` gesture recognition: left dexterous hand poses digit while right pen-arm writes clean multi-stroke numerals with pen-up lifting |
+1. Open [Studio](https://wu-make.github.io/webhand-teleop/?mode=research&scene=bimanual-coop&dof=7&lang=en). Pick an input and a task. Auto Demo produces scripted examples. The bundle records the input mode.
+2. Start with 30 Hz state and 15 Hz RGB. **Record Episode**, stop, then replay. Check the actual rate and missing-image count. If frames are missing, lower the image resolution or rate.
+3. Save a **WebHand V5 ZIP**. It contains the images, per-step JSON Lines, NumPy arrays and metadata. NPZ, CSV and JSONL alone do not include image bytes. Mixed schemas produce an outer ZIP of independent bundles. Extract it first.
 
-Need a clip to share? Click **Video** in the top-right viewport bar to record a `.webm` demo straight from the WebGL canvas.
+For longer runs, choose a writable folder in a supporting browser and enable segmented saves. Completed ZIP files survive a reload. A pending segment and unsaved in-memory recordings can be lost. Use **Pause** to end a segment cleanly. Resuming opens another one.
 
----
+### From a recording to a training example
 
-## Architecture
-
-```mermaid
-flowchart LR
-    A["Webcam (21x2 3D Landmarks) / Mouse / Demo"] --> B["Handedness & Gesture Retargeting<br/>(Pinch, 16-DOF Fingers, Digits 0-9)"]
-    B --> C["Adaptive One-Euro Filter<br/>+ Clutch (Shift) + Grasp Pitch"]
-    C --> D["Analytic 5 / 6 / 7-DOF IK Solver<br/>(7-DOF Rodrigues Elbow Swivel)"]
-    D --> E["Three.js Studio<br/>(9 Scenes + Articulated Props + Wrist PiP)"]
-    E --> F["Multi-Episode VLA Recorder (5-100 Hz)<br/>Fixed Exterior + Wrist Eye-in-Hand RGB"]
-    E --> G["WebSocket Teleop Bridge<br/>(MuJoCo / Isaac Lab / ROS2)"]
-    F --> H["3D Trajectory Replay & QC<br/>-> LeRobot v2.1 ZIP / NPZ / RLDS JSONL / CSV"]
-```
-
----
-
-## VLA Dataset Format & Python Loading
-
-Each recorded episode captures synchronized multi-modal tuples `(exterior_rgb, wrist_rgb, observation.state, action, action_delta, reward, language_instruction)`:
-
-| Export Format | Extension | Contents | Best For |
-| :--- | :---: | :--- | :--- |
-| **LeRobot v2.1 Bundle** (Single or Multi-Episode) | `.zip` | `meta/{info.json, tasks.jsonl, episodes.jsonl}`, `data/chunk-000/episode_*.{npz,jsonl}`, `images/*/observation.images.{exterior,wrist}/*.jpg` | LeRobot, OpenVLA, Octo, Pi0, ACT, Diffusion Policy |
-| **NumPy VLA Tensors** | `.npz` | `observation_state`, `action`, `action_delta` (`(T, N*7)`), `joint_positions` (`(T, N, dof)`), `joint_velocities`, `ee_poses`, `gripper_commands`, `rewards`, `timestamps_ms`, `metadata.json` | Direct PyTorch / JAX / NumPy training |
-| **RLDS Steps** | `.jsonl` | Step-by-step JSON records with `is_first`, `is_last`, `is_terminal`, `reward`, `task_success`, `articulated`, `observation`, `action`, `action_delta` | Open-X Embodiment / HuggingFace `datasets` |
-| **Tabular** | `.csv` | Headered flat time-series for all joints, delta actions, rewards & image paths | Pandas, MATLAB, Excel |
-
-### Load in Python
+Use Python 3.11 in a separate environment. Replace `demo.zip` with a recording and choose unused output paths.
 
 ```bash
-python scripts/load_vla_dataset.py path/to/webhand_dataset_kitchen-vla_7dof_5eps.zip
+python -m pip install -r scripts/requirements-v5.txt
+python scripts/dataset_v5.py check demo.zip
+python scripts/dataset_v5.py lerobot demo.zip --out local-dataset
+python scripts/dataset_v5.py hdf5 demo.zip --out demo.h5
+python scripts/dataset_v5.py zarr demo.zip --out demo.zarr
+python scripts/dataset_v5.py train demo.zip --out policy.pt
 ```
 
-```python
-from scripts.load_vla_dataset import load_lerobot_zip_episode
+The LeRobot command writes a v3 dataset through the official library and reopens it locally. The tiny behaviour-cloning example predicts the next command from the current state. It reports training loss only. It does not train a vision-language policy or evaluate a rollout.
 
-ep = load_lerobot_zip_episode("webhand_dataset_kitchen-vla_7dof_5eps.zip", episode_idx=0)
-print("Task:", ep["language_instruction"])
-print("State:", ep["observation.state"].shape)   # (T, 22) for 7-DOF single arm
-print("Action (joint):", ep["action"].shape)     # (T, 8)
-print("Action (delta EE):", ep["action_delta"].shape)  # (T, 7) [dx,dy,dz,dr,dp,dy,grip]
-print("RGBs (exterior / wrist):", len(ep["images_exterior"]), len(ep["images_wrist"]))
-```
+[Recording conventions, camera calibration, missing frames and verification](docs/datasets.md)
 
----
+## Run locally
 
-## Stream to Local MuJoCo / Isaac Lab / ROS2 (WebSocket Bridge)
-
-1. Start the included local Python receiver:
-   ```bash
-   pip install websockets
-   python scripts/ws_bridge_receiver.py --port 8765
-   ```
-2. In the web app sidebar under **WebSocket Bridge**, keep `ws://127.0.0.1:8765` and click **Connect**.
-3. Move your hand (or run Auto Demo) — live `5/6/7-DOF` joint commands, EE poses, `delta_ee`, and 16-DOF finger vectors stream at your selected Hz (`10–100 Hz`) straight into Python.
-
----
-
-## Local Development & Verification
-
-Requires Node.js 20+.
+Use Node 22.12+ or Node 24. The install step copies the MediaPipe runtime into the local site. Serve the app over localhost or HTTPS.
 
 ```bash
 git clone https://github.com/wu-make/webhand-teleop.git
 cd webhand-teleop
-npm install
+npm ci
 npm run dev
 ```
 
-Build production assets (copies MediaPipe WASM automatically via `postinstall`):
+For a production build and regression checks, install NumPy in the Python environment on PATH.
 
 ```bash
 npm run build
-npm run preview
+npm test
+npm run test:soak
+npx playwright install chromium
+npm run test:browser
 ```
 
-## License
+The optional [WebSocket receiver](scripts/ws_bridge_receiver.py) prints telemetry on localhost. Run `python -m pip install websockets`, then `python scripts/ws_bridge_receiver.py` and connect from Control. It is a starting point for simulator adapters. It contains no hardware driver.
 
-MIT License — see [LICENSE](./LICENSE).
+Camera frames are processed locally. The recorder saves simulated views. The [MediaPipe notice](https://wu-make.github.io/webhand-teleop/licenses/mediapipe-notice.txt) describes SDK metrics. Connecting the optional bridge sends telemetry to the address you choose.
+
+If you find a bad grasp, [open an issue](https://github.com/wu-make/webhand-teleop/issues) with the scene link, input mode and what you expected to happen. A reproducible two-second failure is especially useful.
+
+[MIT](LICENSE) · [Third-party notices](public/licenses/README.txt)

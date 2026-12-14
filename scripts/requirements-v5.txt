@@ -1,0 +1,6 @@
+lerobot==0.4.4
+h5py>=3.10
+zarr>=2.18,<3
+Pillow>=11
+deprecated>=1.2
+numpy>=1.26
