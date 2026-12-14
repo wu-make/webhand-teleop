@@ -19,6 +19,7 @@ export class KitchenArticulatedUnit {
   private readonly maxSlide = 0.14;
   private buttonPressed = false;
   private buttonCooldown = 0;
+  private touchingButton = false;
   private drawerGrabbedBy: RobotArm | null = null;
   private grabStartZ = 0;
   private grabStartOpen = 0;
@@ -90,6 +91,7 @@ export class KitchenArticulatedUnit {
     this.drawerOpen = 0;
     this.buttonPressed = false;
     this.buttonCooldown = 0;
+    this.touchingButton = false;
     this.drawerGrabbedBy = null;
     this.syncVisuals();
   }
@@ -124,13 +126,16 @@ export class KitchenArticulatedUnit {
     this.group.updateMatrixWorld(true);
     this.handleMarker.getWorldPosition(this.tmpB);
     const btnWorld = this.buttonMesh.getWorldPosition(new THREE.Vector3());
+    let contact = false;
 
     for (const arm of arms) {
       const tcp = arm.getTcpWorldPosition(this.tmpA);
       const closure = arm.getGripperClosure();
 
       // 1. Check button press contact
-      if (this.buttonCooldown <= 0 && tcp.distanceTo(btnWorld) < 0.062) {
+      const distance = tcp.distanceTo(btnWorld);
+      if (distance < (this.touchingButton ? 0.077 : 0.062)) contact = true;
+      if (!this.touchingButton && this.buttonCooldown <= 0 && distance < 0.062) {
         this.buttonPressed = !this.buttonPressed;
         this.buttonCooldown = 0.75;
         buttonToggled = true;
@@ -152,6 +157,7 @@ export class KitchenArticulatedUnit {
     }
 
     this.syncVisuals();
+    this.touchingButton = contact;
     return { buttonToggled };
   }
 
@@ -203,7 +209,7 @@ export class InteractivePiano {
     // Sleek piano console deck
     const deck = new THREE.Mesh(
       new THREE.BoxGeometry(0.98, 0.06, 0.28),
-      new THREE.MeshStandardMaterial({ color: 0x1e293b, metalness: 0.65, roughness: 0.3 })
+      new THREE.MeshStandardMaterial({ color: 0x1e293b, metalness: 0.65, roughness: 0.3 }),
     );
     deck.position.set(0, 0.03, 0);
     deck.castShadow = true;
@@ -235,7 +241,7 @@ export class InteractivePiano {
           color: n.color,
           emissive: n.color,
           emissiveIntensity: 0.9,
-        })
+        }),
       );
       strip.position.set(0, 0.017, 0.09);
       keyMesh.add(strip);

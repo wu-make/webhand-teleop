@@ -14,7 +14,7 @@ test('all workspaces, scenes, arm variants and narrow layouts', async ({ page: p
   await p.goto('./?mode=control&lang=en');
   await p.locator('#btn-perf-mode').click();
   const all = p.locator('[data-scene]');
-  await expect(all).toHaveCount(12);
+  await expect(all).toHaveCount(16);
   await p.click('#btn-mode-mouse');
   for (const scene of await all.all()) {
     await scene.click();
@@ -27,6 +27,7 @@ test('all workspaces, scenes, arm variants and narrow layouts', async ({ page: p
     await expect(p.locator('#hud-embodiment')).toContainText(dof + 'dof');
   }
   await p.click('summary');
+  await expect(p.locator('#tilt')).toBeVisible();
   await p.check('#manual');
   await expect(p.locator('#joint-sliders input')).toHaveCount(7);
   await p.click('#clear-motion');
@@ -123,6 +124,13 @@ test('RGB + depth export, replay, pause, incompatible batches', async ({ page: p
     if (i) expect(r.timestamp_ms).toBeGreaterThan(rows[i - 1].timestamp_ms);
     for (const name of Object.values(r.observation.image_refs) as string[]) expect(name in files).toBe(true);
   }
+  expect(rows[0].sample_id).toBe(0);
+  expect(rows[1].session_time_ms).toBeGreaterThan(rows[0].session_time_ms);
+  await p.click('[data-act=inspect]');
+  await expect(p.locator('#report canvas')).toBeVisible();
+  await p.locator('#report input').press('End');
+  await expect(p.locator('#report')).toContainText('#' + rows.at(-1).sample_id + ' ');
+  await p.keyboard.press('Escape');
   await p.click('[data-act=replay]');
   await expect(p.locator('#replay-bar')).toBeVisible();
   await p.click('#btn-replay-stop');
@@ -142,4 +150,43 @@ test('local MediaPipe boots on a synthetic video stream', async ({ page: p }) =>
   await expect(p.locator('#diagnostics')).toContainText('input age');
   await expect(p.locator('#tracker-fps-label')).toHaveText(/CV: [1-9][0-9]* Hz/, { timeout: 20000 });
   await p.click('#btn-quick-cam');
+});
+
+test('ordered recipes, precision clear, QR card, moving orbs and two-arm factory', async ({ page: p }) => {
+  await p.goto('./?lang=en&seed=V5');
+  await p.click('#btn-perf-mode');
+  const start = async (id: string) => {
+    await p.click('[data-level=' + id + ']');
+    await p.waitForTimeout(450);
+    await p.click('#play');
+    await p.waitForTimeout(3300);
+  };
+  const move = async (x: number, y: number, dx: number, dy: number, delay = 1050) => {
+    await p.mouse.click(x, y);
+    await p.waitForTimeout(1030);
+    await p.mouse.move(dx, dy);
+    await p.waitForTimeout(delay);
+    await p.mouse.click(dx, dy);
+    await p.waitForTimeout(1090);
+  };
+  await start('precision');
+  await move(356, 573, 608, 528);
+  await move(345, 645, 619, 587);
+  await move(369, 514, 632, 653);
+  await expect(p.locator('#run-step')).toContainText('CLEARED');
+  const save = p.waitForEvent('download');
+  await p.click('#poster');
+  expect((await readFile(await (await save).path())).subarray(1, 4).toString()).toBe('PNG');
+  await start('chef');
+  await move(334, 575, 633, 580);
+  await expect(p.locator('#run-step')).toContainText('Carrot');
+  await move(431, 529, 633, 580);
+  await move(316, 640, 633, 580);
+  await expect(p.locator('#run-step')).toContainText('CLEARED');
+  await start('factory');
+  await move(313, 503, 692, 640, 2400);
+  await expect(p.locator('#board-score')).toContainText('0100');
+  await start('gravity');
+  await move(470, 588, 655, 590);
+  await expect(p.locator('#board-score')).toContainText('0100');
 });

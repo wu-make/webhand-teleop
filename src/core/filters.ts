@@ -51,7 +51,10 @@ export class OneEuroFilter {
     const dxHat = aD * dx + (1.0 - aD) * this.dxPrev;
     this.dxPrev = dxHat;
 
-    const cutoff = this.minCutoff + this.beta * Math.abs(dxHat);
+    // Reject sensor noise before raising bandwidth on purposeful movement.
+    const speed = Math.abs(dxHat);
+    const cutoff =
+      this.minCutoff + Math.min(32, this.beta * (this.beta > 5 ? Math.max(0, speed - 0.045) : speed));
     const aX = this.alpha(cutoff, dt);
     const xHat = aX * x + (1.0 - aX) * this.xPrev;
     this.xPrev = xHat;

@@ -2,7 +2,16 @@ import * as T from 'three';
 import type { SceneId } from '../types';
 import type { WorkspaceObjectManager } from '../robotics/WorkspaceObjects';
 import type { RobotArm } from '../robotics/RobotArm';
-export const games: SceneId[] = ['claw-arcade', 'tower', 'sort', 'relay'];
+export const games: SceneId[] = [
+  'claw-arcade',
+  'tower',
+  'sort',
+  'relay',
+  'precision',
+  'chef',
+  'gravity',
+  'factory',
+];
 export function seeded(seed: string) {
   let s = 2166136261;
   for (const c of seed) s = Math.imul(s ^ c.charCodeAt(0), 16777619);
@@ -29,8 +38,25 @@ export class Arena {
   ghost = true;
   private key = '';
   challenge = 0;
+  expectedInput = 'mouse';
+  category = '6-mouse';
+  cleared = false;
+  total = 0;
+  medals = 0;
+  attempts = 0;
+  mistakes = 0;
+  private rejected = new Set<string>();
+  get trace() {
+    return this.log;
+  }
+
+  private complete() {
+    if (!this.total || this.count < this.total) return;
+    this.cleared = true;
+    this.finish();
+  }
   recall(id: SceneId, rigid: boolean) {
-    this.key = 'wh5:' + id + ':' + this.seed + ':' + rigid;
+    this.key = 'wh6:' + id + ':' + this.seed + ':' + rigid + ':' + this.category;
     try {
       const saved = JSON.parse(localStorage.getItem(this.key) ?? '{}');
       this.high = Number(saved.score) || 0;
@@ -44,11 +70,12 @@ export class Arena {
   begin(id: SceneId, objects: WorkspaceObjectManager, group: T.Group, now: number) {
     this.reset();
     this.recall(id, objects.realistic);
+    this.total = objects.objects.length;
     const random = seeded(this.seed);
     for (const o of objects.objects) {
       o.mesh.position.x += (random() - 0.5) * 0.044;
       o.mesh.position.z += (random() - 0.5) * 0.032;
-      if (id === 'sort') o.onBelt = true;
+      if (['sort', 'factory', 'gravity'].includes(id)) o.onBelt = true;
     }
     this.marker = new T.Mesh(
       new T.IcosahedronGeometry(0.027, 1),
@@ -64,6 +91,12 @@ export class Arena {
     this.left = 60;
     this.score = this.combo = this.last = this.chain = this.count = 0;
     this.points.clear();
+    this.rejected.clear();
+    this.cleared = false;
+    this.total = 0;
+    this.attempts = 0;
+    this.mistakes = 0;
+    this.medals = 0;
     this.log = [];
     this.previous = [];
     this.lastFrame = -1;
@@ -75,27 +108,30 @@ export class Arena {
     }
   }
   finish() {
-    if (this.phase === 'playing') this.tick(this.start + 60000);
+    if (this.phase === 'playing') this.end();
     else if (this.phase === 'countdown') this.reset();
   }
   tick(now: number) {
     if (this.phase === 'countdown' && now >= this.start) this.phase = 'playing';
     if (this.phase !== 'playing') return;
     this.left = Math.max(0, (this.start + 60000 - now) / 1000);
-    if (!this.left) {
-      this.phase = 'finished';
-      if (this.marker) this.marker.visible = false;
-      if (this.score > this.high) {
-        this.high = this.score;
-        try {
-          localStorage.setItem(this.key, JSON.stringify({ score: this.score, log: this.log }));
-        } catch {}
-      }
+    if (now - this.last >= 6500) this.combo = 0;
+    if (!this.left) this.end();
+  }
+  private end() {
+    this.medals = Number(this.count > 0) + Number(this.chain >= 3 || this.count >= 3) + Number(this.cleared);
+    this.phase = 'finished';
+    if (this.marker) this.marker.visible = false;
+    if (this.score > this.high) {
+      this.high = this.score;
+      try {
+        localStorage.setItem(this.key, JSON.stringify({ score: this.score, log: this.log }));
+      } catch {}
     }
   }
   award(now: number, id: SceneId, world: WorkspaceObjectManager, arms: RobotArm[]) {
     if (this.phase !== 'playing') return;
-    const frame = Math.floor((now - this.start) / 100);
+    const frame = Math.max(0, Math.floor((now - this.start) / 100));
     if (frame !== this.lastFrame) {
       this.lastFrame = frame;
       const p = arms[0].getTcpWorldPosition();
@@ -107,40 +143,49 @@ export class Arena {
     }
     const list = world.objects.filter((o) => o.inTargetZone && o.lifted);
     if (id === 'tower') {
-      const tower = list.sort((a, b) => a.mesh.position.y - b.mesh.position.y);
-      let levels = 0,
-        base = world.zones[0].center;
-      for (const o of tower) {
-        const p = o.mesh.position;
-        if (
-          Math.abs((levels + 0.5) * 0.082 - p.y) < 0.016 &&
-          Math.hypot(p.x - base.x, p.z - base.z) < (levels ? 0.06 : 0.095)
-        ) {
-          levels++;
-          base = p;
-        }
-      }
+      const levels = world.stableLayers();
       if (levels > this.count) {
         this.count = levels;
         this.score = levels * (levels + 1) * 50;
         this.last = now;
       }
+      this.complete();
       return;
     }
+    for (const o of world.objects) if (!o.inTargetZone) this.rejected.delete(o.id);
     for (const o of list) {
       if (this.points.has(o.id)) continue;
-      if (id === 'relay' && !o.delivered) continue;
-      if (id === 'sort') {
+      if ((id === 'relay' || id === 'factory') && !o.delivered) continue;
+      let bonus = 0;
+      if (id === 'chef' && (o.id !== 'dish' + this.count || this.rejected.has(o.id))) {
+        if (!this.rejected.has(o.id)) this.mistakes++;
+        this.rejected.add(o.id);
+        continue;
+      }
+      if (['sort', 'factory', 'precision'].includes(id)) {
         const z = world.zones.find((z) => z.id === o.label)!;
-        if (Math.abs(o.mesh.position.z - z.center.z) > z.halfSize.y) continue;
+        const dx = Math.abs(o.mesh.position.x - z.center.x),
+          dz = Math.abs(o.mesh.position.z - z.center.z);
+        if (dx > z.halfSize.x || dz > z.halfSize.y || (id === 'precision' && Math.hypot(dx, dz) > 0.058)) {
+          if (!this.rejected.has(o.id)) {
+            this.combo = 0;
+            this.mistakes++;
+            this.score = Math.max(0, this.score - 25);
+            this.rejected.add(o.id);
+          }
+          continue;
+        }
+        if (id === 'precision') bonus = Math.max(0, 100 - 5 * Math.round(Math.hypot(dx, dz) * 350));
       }
       this.points.add(o.id);
       this.combo = this.count && now - this.last < 6500 ? this.combo + 1 : 1;
       this.chain = Math.max(this.chain, this.combo);
-      this.score += (o.shape === 'trophy' || id === 'relay' ? 300 : 100) + 25 * Math.min(4, this.combo - 1);
+      this.score +=
+        bonus + (o.shape === 'trophy' || id === 'relay' ? 300 : 100) + 25 * Math.min(4, this.combo - 1);
       this.count++;
       this.last = now;
     }
+    this.complete();
   }
 }
 export function makeCourse(id: SceneId, w: WorkspaceObjectManager, group: T.Group) {
@@ -151,14 +196,95 @@ export function makeCourse(id: SceneId, w: WorkspaceObjectManager, group: T.Grou
   const zone = (name: string, x: number, z: number, color: number, size = 0.22) =>
     w.addTargetZone({ id: name, position: [x, 0, z], width: size, depth: size, color });
   const box = (x: number, y: number, z: number, a: number, b: number, c: number, color: number) => {
-    const mesh = new T.Mesh(new T.BoxGeometry(a, b, c), new T.MeshStandardMaterial({ color, roughness: 0.46 }));
+    const mesh = new T.Mesh(
+      new T.BoxGeometry(a, b, c),
+      new T.MeshStandardMaterial({ color, roughness: 0.46 }),
+    );
     mesh.position.set(x, y, z);
     mesh.receiveShadow = true;
     mesh.castShadow = true;
     group.add(mesh);
     return mesh;
   };
-  if (id === 'tower') {
+  if (id === 'precision') {
+    const colors = [pink, sky, mint];
+    for (let i = 0; i < 3; i++) {
+      const z = 0.095 + i * 0.18,
+        label = 'pin' + i;
+      zone(label, 0.255, z, colors[i], 0.128);
+      const ring = new T.Mesh(
+        new T.RingGeometry(0.023, 0.027, 48),
+        new T.MeshBasicMaterial({ color: colors[i], side: T.DoubleSide }),
+      );
+      ring.rotation.x = -Math.PI / 2;
+      ring.position.set(0.255, 0.005, z);
+      group.add(ring);
+      w.addObject({
+        id: label,
+        label,
+        shape: 'cylinder',
+        color: colors[i],
+        size: 0.059,
+        position: [-0.24, 0.04, 0.095 + ((i + 1) % 3) * 0.18],
+      });
+    }
+  } else if (id === 'chef') {
+    w.addTargetZone({
+      id: 'soup',
+      position: [0.29, 0, 0.26],
+      width: 0.265,
+      depth: 0.265,
+      color: orange,
+      style: 'bowl',
+    });
+    (['tomato', 'carrot', 'pepper'] as const).forEach((shape, i) =>
+      w.addObject({
+        id: 'dish' + i,
+        label: shape,
+        shape,
+        color: [0xff443e, orange, mint][i],
+        position: [-0.29 + (i % 2) * 0.18, 0.04, [0.28, 0.13, 0.44][i]],
+      }),
+    );
+  } else if (id === 'gravity') {
+    zone('dock', 0.32, 0.28, mint, 0.255);
+    for (let i = 0; i < 5; i++) {
+      const o = w.addObject({
+        id: 'planet' + i,
+        label: 'planet',
+        shape: 'sphere',
+        color: [pink, mint, sky, orange, 0xd6b1ff][i],
+        size: 0.067,
+        position: [-0.21, 0.04, 0.25],
+      });
+      o.onBelt = true;
+      const ring = new T.Mesh(
+        new T.TorusGeometry(0.048, 0.003, 6, 32),
+        new T.MeshBasicMaterial({ color: 0xffe3ad }),
+      );
+      ring.rotation.x = 1.17;
+      o.mesh.add(ring);
+    }
+  } else if (id === 'factory') {
+    zone('pink', 0.36, 0.135, pink, 0.208);
+    zone('mint', 0.36, 0.422, mint, 0.208);
+    box(-0.34, -0.006, 0.24, 0.235, 0.018, 0.74, 0x18263b);
+    for (let i = 0; i < 4; i++)
+      w.addObject({
+        id: 'cargo' + i,
+        label: i % 2 ? 'pink' : 'mint',
+        shape: 'cube',
+        size: 0.069,
+        color: i % 2 ? pink : mint,
+        position: [-0.35, 0.04, 0.05 + i * 0.137],
+      }).onBelt = true;
+    const gate = new T.Mesh(
+      new T.TorusGeometry(0.102, 0.006, 10, 40),
+      new T.MeshBasicMaterial({ color: 0xffd465 }),
+    );
+    gate.position.set(0, 0.23, 0.25);
+    group.add(gate);
+  } else if (id === 'tower') {
     zone('stack', 0.235, 0.26, mint, 0.24);
     for (let i = 0; i < 6; i++) {
       const x = -0.39 + (i % 3) * 0.148,

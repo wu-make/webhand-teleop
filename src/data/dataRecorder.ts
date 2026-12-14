@@ -56,6 +56,25 @@ export class VLADataRecorder {
   environment: Record<string, unknown> = {};
   resolution = [320, 180];
   inputTimeMs?: number;
+  availableMs?: number;
+  tracking?: TelemetryFrame['tracking'];
+  clutch = false;
+  landmarks = false;
+  private origin = 0;
+  private serial = 0;
+  private boundary?: TelemetryFrame;
+  // Keep the next sample deadline and previous state across disk rotations.
+  continueSegment(last: TelemetryFrame, t: number) {
+    const due = this.nextSampleTimeMs,
+      origin = this.origin,
+      serial = this.serial;
+    this.start(this.sceneId, this.dof, this.controlMode, this.languageInstruction, t);
+    this.origin = origin;
+    this.serial = serial;
+    this.boundary = last;
+    this.nextSampleTimeMs = due;
+    this.nextImageTimeMs = due;
+  }
   private refs: Record<string, string> = {};
   private times: Record<string, number> = {};
   private poses: Record<string, number[]> = {};
@@ -152,7 +171,13 @@ export class VLADataRecorder {
     this.queue = [];
   }
 
-  public start(sceneId: SceneId, dof: ArmDOF, controlMode: ControlMode, instruction: string, nowMs: number): void {
+  public start(
+    sceneId: SceneId,
+    dof: ArmDOF,
+    controlMode: ControlMode,
+    instruction: string,
+    nowMs: number,
+  ): void {
     this.sceneId = sceneId;
     this.dof = dof;
     this.controlMode = controlMode;
@@ -167,6 +192,12 @@ export class VLADataRecorder {
     this.failed = 0;
     this.jobs = [];
     this.startTimeMs = nowMs;
+    this.origin = nowMs;
+    this.serial = 0;
+    this.boundary = undefined;
+    this.inputTimeMs = undefined;
+    this.availableMs = undefined;
+    this.tracking = undefined;
     this.lastSampleTimeMs = nowMs;
     this.nextSampleTimeMs = nowMs;
     this.nextImageTimeMs = nowMs;
@@ -233,7 +264,7 @@ export class VLADataRecorder {
     if (!this.due(nowMs)) return false;
     if (this.frames.length && nowMs <= this.lastSampleTimeMs) return false;
 
-    const dtMs = this.frames.length === 0 ? 0 : nowMs - this.lastSampleTimeMs;
+    const dtMs = !this.frames.length && !this.boundary ? 0 : nowMs - this.lastSampleTimeMs;
     this.lastSampleTimeMs = nowMs;
     this.nextSampleTimeMs = Math.max(nowMs + intervalMs * 0.25, this.nextSampleTimeMs + intervalMs);
 
@@ -273,7 +304,8 @@ export class VLADataRecorder {
       if (asyncCapture) this.jobs.push(request.result.then(save, () => save({})));
       else save(request);
     }
-    const prior = this.frames.at(-1);
+    const prior = this.frames.at(-1) ?? this.boundary;
+    this.boundary = undefined;
     const sampled = arms.map((a, i) => {
       const b = prior?.arms[i];
       const d: ArmTelemetry['deltaEeAction'] = b
@@ -289,6 +321,16 @@ export class VLADataRecorder {
     });
     this.frames.push({
       stepIndex,
+      sampleId: this.serial++,
+      sessionMs: Number((nowMs - this.origin).toFixed(3)),
+      clutch: this.clutch,
+      subtask: taskEval.taskSuccess
+        ? 'complete'
+        : arms.some((a) => a.isGrasping)
+          ? 'carrying'
+          : objects.some((o) => o.inTargetZone)
+            ? 'placed'
+            : 'approach',
       timestampMs: Number((nowMs - this.startTimeMs).toFixed(3)),
       dtMs: Number(dtMs.toFixed(3)),
       sceneId,
@@ -304,7 +346,27 @@ export class VLADataRecorder {
       images: { ...this.refs },
       imageTimes: { ...this.times },
       cameraPoses: { ...this.poses },
-      inputTimeMs: this.inputTimeMs === undefined ? undefined : this.inputTimeMs - this.startTimeMs,
+      inputTimeMs:
+        this.inputTimeMs !== undefined && this.inputTimeMs <= nowMs
+          ? Number((this.inputTimeMs - this.startTimeMs).toFixed(3))
+          : undefined,
+      availableMs:
+        this.availableMs !== undefined && this.availableMs <= nowMs
+          ? Number((this.availableMs - this.startTimeMs).toFixed(3))
+          : undefined,
+      tracking:
+        this.tracking &&
+        Object.fromEntries(
+          Object.entries(this.tracking).map(([k, h]) => [
+            k,
+            h && {
+              ...h,
+              landmarks: this.landmarks && h.observed ? h.landmarks : [],
+              worldLandmarks: this.landmarks && h.observed ? h.worldLandmarks : undefined,
+              seenMs: h.seenMs === undefined ? undefined : h.seenMs - this.startTimeMs,
+            },
+          ]),
+        ),
       imageExteriorRef: this.refs.exterior,
       imageWristRef: this.refs.wrist,
     });
@@ -313,9 +375,11 @@ export class VLADataRecorder {
   }
 
   public getEstimatedRamMB(): number {
-    let bytes = this.recording ? this.activeImageBytes + this.frames.length * 2000 : 0;
+    let bytes = this.recording
+      ? this.activeImageBytes + this.frames.length * (this.controlMode === 'webcam' ? 18000 : 4500)
+      : 0;
     for (const ep of this.queue) {
-      bytes += ep.frames.length * 2000;
+      bytes += ep.frames.length * (ep.meta.controlMode === 'webcam' ? 18000 : 4500);
       const stored = this.storedBytes.get(ep);
       if (stored !== undefined) bytes += stored;
       else for (const buf of ep.images.values()) bytes += buf.byteLength;
@@ -390,7 +454,7 @@ export class VLADataRecorder {
 
     const meta: EpisodeMetadata = {
       episodeId: this.episodeId,
-      schemaVersion: 'webhand-vla-5.0',
+      schemaVersion: 'webhand-vla-6.0',
       format: this.format,
       sceneId: this.sceneId,
       dof: this.dof,

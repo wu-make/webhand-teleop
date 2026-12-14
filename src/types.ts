@@ -7,6 +7,10 @@ export type SceneId =
   | 'tower'
   | 'sort'
   | 'relay'
+  | 'precision'
+  | 'chef'
+  | 'gravity'
+  | 'factory'
   | 'claw-arcade'
   | 'piano-stage'
   | 'gesture-dance'
@@ -58,6 +62,9 @@ export interface HandPoseState {
   side: HandSide;
   detected: boolean;
   confidence: number;
+  observed?: boolean;
+  worldLandmarks?: Landmark3D[];
+  seenMs?: number;
   targetPos: Vec3;
   targetEuler: Vec3;
   pinchAmount: number;
@@ -73,6 +80,12 @@ export interface ArmTelemetry {
   dof: ArmDOF;
   jointPositions: number[];
   jointVelocities: number[];
+  jointAccelerations?: number[];
+  tcpTarget?: Vec3;
+  ikError?: number;
+  trackingError?: number;
+  manual?: boolean;
+  constrained?: boolean;
   targetJointPositions: number[];
   eePosition: Vec3;
   eeQuaternion: Quat;
@@ -92,6 +105,10 @@ export interface ObjectTelemetry {
   position: Vec3;
   quaternion: Quat;
   grasped: boolean;
+  graspedBy?: string[];
+  lifted?: boolean;
+  delivered?: boolean;
+  settledSec?: number;
   inTargetZone: boolean;
 }
 
@@ -102,6 +119,12 @@ export interface ArticulatedStateTelemetry {
 
 export interface TelemetryFrame {
   stepIndex: number;
+  sampleId?: number;
+  sessionMs?: number;
+  availableMs?: number;
+  clutch?: boolean;
+  tracking?: Partial<Record<HandSide, HandPoseState>>;
+  subtask?: string;
   timestampMs: number;
   dtMs: number;
   sceneId: SceneId;

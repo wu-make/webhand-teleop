@@ -42,6 +42,8 @@ export interface GraspableObject {
   delivered?: boolean;
   lifted?: boolean;
   settled?: number;
+  firstEnd?: number;
+  coopTime?: number;
 }
 
 export interface TargetZone {
@@ -50,6 +52,7 @@ export interface TargetZone {
   halfSize: THREE.Vector2;
   mesh: THREE.Group;
   ringMat: THREE.MeshStandardMaterial;
+  round?: boolean;
 }
 
 export interface WorkspaceUpdateEvents {
@@ -101,6 +104,8 @@ export class WorkspaceObjectManager {
   private engine?: Awaited<ReturnType<typeof loadPhysics>>;
   private physics?: TablePhysics;
   public realistic = false;
+  public strict = false;
+  private lastGrip = new WeakMap<RobotArm, number>();
   public relay = false;
   public stacking = false;
   private request = 0;
@@ -158,7 +163,10 @@ export class WorkspaceObjectManager {
       body.scale.set(1.05, 0.86, 1.05);
       body.castShadow = true;
       g.add(body);
-      const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.004, 0.006, 0.016, 8), stdMat(0x15803d, 0.7, 0.02));
+      const stem = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.004, 0.006, 0.016, 8),
+        stdMat(0x15803d, 0.7, 0.02),
+      );
       stem.position.y = 0.032;
       g.add(stem);
       return { node: g, halfHeight: 0.031, graspRadius: 0.09 };
@@ -166,11 +174,17 @@ export class WorkspaceObjectManager {
 
     if (shape === 'pepper') {
       const g = new THREE.Group();
-      const body = new THREE.Mesh(new THREE.CapsuleGeometry(0.024, 0.078, 8, 16), stdMat(0x16a34a, 0.32, 0.05));
+      const body = new THREE.Mesh(
+        new THREE.CapsuleGeometry(0.024, 0.078, 8, 16),
+        stdMat(0x16a34a, 0.32, 0.05),
+      );
       body.rotation.z = Math.PI / 2;
       body.castShadow = true;
       g.add(body);
-      const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.004, 0.005, 0.022, 8), stdMat(0x14532d, 0.7, 0.02));
+      const stem = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.004, 0.005, 0.022, 8),
+        stdMat(0x14532d, 0.7, 0.02),
+      );
       stem.position.set(-0.066, 0.004, 0);
       stem.rotation.z = 1.25;
       g.add(stem);
@@ -257,7 +271,10 @@ export class WorkspaceObjectManager {
       const disc = new THREE.Mesh(new THREE.CylinderGeometry(0.044, 0.044, 0.024, 24), steel);
       disc.castShadow = true;
       g.add(disc);
-      const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.016, 0.032, 16), stdMat(0x1e293b, 0.35, 0.7));
+      const hub = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.016, 0.016, 0.032, 16),
+        stdMat(0x1e293b, 0.35, 0.7),
+      );
       g.add(hub);
       for (let i = 0; i < 10; i++) {
         const a = (i / 10) * Math.PI * 2;
@@ -275,7 +292,10 @@ export class WorkspaceObjectManager {
       const brass = stdMat(0xd97706, 0.25, 0.85);
       const body = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 0.092, 18), brass);
       body.castShadow = true;
-      const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.026, 0.026, 0.016, 6), stdMat(0xf59e0b, 0.25, 0.82));
+      const cap = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.026, 0.026, 0.016, 6),
+        stdMat(0xf59e0b, 0.25, 0.82),
+      );
       cap.position.y = 0.044;
       cap.castShadow = true;
       g.add(body, cap);
@@ -341,7 +361,10 @@ export class WorkspaceObjectManager {
         metalness: 0.85,
         roughness: 0.2,
       });
-      const base = new THREE.Mesh(new THREE.CylinderGeometry(0.026, 0.03, 0.018, 18), stdMat(0x1e293b, 0.4, 0.5));
+      const base = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.026, 0.03, 0.018, 18),
+        stdMat(0x1e293b, 0.4, 0.5),
+      );
       base.position.y = -0.025;
       const cup = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.014, 0.052, 18), gold);
       cup.position.y = 0.01;
@@ -516,7 +539,10 @@ export class WorkspaceObjectManager {
       );
       plate.position.y = 0.007;
       plate.receiveShadow = true;
-      const border = new THREE.Mesh(new THREE.BoxGeometry(opts.width + 0.012, 0.006, opts.depth + 0.012), ringMat);
+      const border = new THREE.Mesh(
+        new THREE.BoxGeometry(opts.width + 0.012, 0.006, opts.depth + 0.012),
+        ringMat,
+      );
       border.position.y = 0.003;
       zoneGroup.add(border, plate);
     } else {
@@ -548,6 +574,7 @@ export class WorkspaceObjectManager {
       halfSize: new THREE.Vector2(opts.width * 0.5, opts.depth * 0.5),
       mesh: zoneGroup,
       ringMat,
+      round: opts.style === 'bowl' || opts.style === 'coaster',
     };
     this.zones.push(zone);
     return zone;
@@ -565,6 +592,8 @@ export class WorkspaceObjectManager {
       obj.onBelt = false;
       obj.delivered = false;
       obj.settled = 0;
+      obj.firstEnd = undefined;
+      obj.coopTime = 0;
       obj.lifted = false;
     }
   }
@@ -602,6 +631,8 @@ export class WorkspaceObjectManager {
     for (const arm of arms) {
       const tcp = arm.getTcpWorldPosition(this.tmpA);
       const closure = arm.getGripperClosure();
+      const closing = (this.lastGrip.get(arm) ?? 0) < graspCloseThresh && closure >= graspCloseThresh;
+      this.lastGrip.set(arm, closure);
 
       let heldObj: GraspableObject | null = null;
       for (const obj of this.objects) {
@@ -615,6 +646,7 @@ export class WorkspaceObjectManager {
         lockedArmIds.add(arm.id);
         if (closure < graspReleaseThresh) {
           if (heldObj.graspedBy === arm) {
+            if (heldObj.graspedBySecond) heldObj.firstEnd = -(heldObj.firstEnd ?? 0);
             heldObj.graspedBy = heldObj.graspedBySecond;
             heldObj.graspedBySecond = null;
           } else if (heldObj.graspedBySecond === arm) {
@@ -635,8 +667,16 @@ export class WorkspaceObjectManager {
             if (obj.graspedBy && obj.graspedBySecond) continue;
             const leftEnd = obj.mesh.localToWorld(new THREE.Vector3(-0.16, 0, 0));
             const rightEnd = obj.mesh.localToWorld(new THREE.Vector3(0.16, 0, 0));
-            const d = Math.min(tcp.distanceTo(leftEnd), tcp.distanceTo(rightEnd));
-            if (d < obj.graspRadius && d < bestDist) {
+            const dl = tcp.distanceTo(leftEnd),
+              dr = tcp.distanceTo(rightEnd);
+            const end = dl < dr ? -1 : 1;
+            if (obj.graspedBy && end === obj.firstEnd) continue;
+            const d = Math.min(dl, dr);
+            if (
+              d < (this.strict ? 0.052 : obj.graspRadius) &&
+              d < bestDist &&
+              (!this.strict || arm.straddles(end === -1 ? leftEnd : rightEnd, 0.022))
+            ) {
               bestDist = d;
               bestObj = obj;
             }
@@ -648,7 +688,9 @@ export class WorkspaceObjectManager {
                 obj.graspedBy.id === 'left' &&
                 obj.mesh.position.y > 0.105 &&
                 tcp.distanceTo(obj.mesh.position) < 0.095 &&
-                closure >= graspCloseThresh
+                (this.strict
+                  ? closing && tcp.distanceTo(obj.mesh.position) < 0.071
+                  : closure >= graspCloseThresh)
               ) {
                 obj.graspedBy.setGraspState(false, null);
                 obj.graspedBy = arm;
@@ -682,8 +724,10 @@ export class WorkspaceObjectManager {
             bestLockDist = bestDist;
             lockTargetPos = bestObj.mesh.position.clone();
           }
-          if (closure >= graspCloseThresh) {
+          if (this.strict ? closing : closure >= graspCloseThresh) {
             if (!bestObj.graspedBy) {
+              if (bestObj.shape === 'bar')
+                bestObj.firstEnd = bestObj.mesh.worldToLocal(tcp.clone()).x < 0 ? -1 : 1;
               bestObj.graspedBy = arm;
               bestObj.onBelt = false;
               bestObj.localOffset.copy(bestObj.mesh.position).sub(tcp);
@@ -709,11 +753,19 @@ export class WorkspaceObjectManager {
       if (obj.shape === 'bar' && obj.graspedBy && obj.graspedBySecond) {
         obj.graspedBy.getTcpWorldPosition(this.tmpA);
         obj.graspedBySecond.getTcpWorldPosition(this.tmpB);
+        const span = this.tmpA.distanceTo(this.tmpB);
+        if (span < 0.17 || span > 0.47) {
+          obj.graspedBySecond.setGraspState(false, null);
+          obj.graspedBySecond = null;
+          obj.coopTime = 0;
+          continue;
+        }
+        obj.coopTime = Math.min(this.tmpA.y, this.tmpB.y) > 0.1 ? (obj.coopTime ?? 0) + safeDt : 0;
         this.tmpMid.addVectors(this.tmpA, this.tmpB).multiplyScalar(0.5);
         obj.mesh.position.lerp(this.tmpMid, 0.45);
         obj.mesh.position.y = Math.max(this.tableY + obj.halfHeight, obj.mesh.position.y);
 
-        this.tmpDir.subVectors(this.tmpB, this.tmpA);
+        this.tmpDir.subVectors(this.tmpB, this.tmpA).multiplyScalar(obj.firstEnd === 1 ? -1 : 1);
         if (this.tmpDir.lengthSq() > 1e-4) {
           this.tmpDir.normalize();
           const yaw = Math.atan2(-this.tmpDir.z, this.tmpDir.x);
@@ -729,7 +781,7 @@ export class WorkspaceObjectManager {
         obj.velocity.set(0, 0, 0);
       } else if (obj.graspedBy && obj.requiresBimanual) {
         obj.graspedBy.getTcpWorldPosition(this.tmpA);
-        obj.mesh.position.x = THREE.MathUtils.lerp(obj.mesh.position.x, this.tmpA.x, 0.08);
+        obj.coopTime = 0;
         obj.mesh.position.y = this.tableY + obj.halfHeight;
       } else if (!this.physics && !obj.onBelt) {
         if (obj.mesh.position.y > this.tableY + obj.halfHeight + 1e-4) {
@@ -759,6 +811,7 @@ export class WorkspaceObjectManager {
     }
 
     for (const obj of this.objects) {
+      if (!obj.graspedBySecond) obj.coopTime = 0;
       const wasIn = obj.inTargetZone;
       if (obj.graspedBy && obj.mesh.position.y > 0.08) obj.lifted = true;
       const stable = !obj.graspedBy && !obj.onBelt && obj.velocity.length() < 0.045;
@@ -769,6 +822,11 @@ export class WorkspaceObjectManager {
           (z) =>
             Math.abs(obj.mesh.position.x - z.center.x) <= z.halfSize.x &&
             Math.abs(obj.mesh.position.z - z.center.z) <= z.halfSize.y &&
+            (!z.round ||
+              Math.hypot(
+                (obj.mesh.position.x - z.center.x) / z.halfSize.x,
+                (obj.mesh.position.z - z.center.z) / z.halfSize.y,
+              ) <= 0.94) &&
             obj.mesh.position.y <= this.tableY + obj.halfHeight + (this.stacking ? 0.52 : 0.08),
         );
       if (!wasIn && obj.inTargetZone && !obj.graspedBy) {
@@ -785,6 +843,24 @@ export class WorkspaceObjectManager {
     };
   }
 
+  public stableLayers() {
+    const tower = this.objects
+      .filter((o) => o.inTargetZone && o.lifted)
+      .sort((a, b) => a.mesh.position.y - b.mesh.position.y);
+    let base = this.zones[0].center,
+      n = 0;
+    for (const o of tower) {
+      const p = o.mesh.position;
+      if (
+        Math.abs((n + 0.5) * 0.082 - p.y) < 0.016 &&
+        Math.hypot(p.x - base.x, p.z - base.z) < (n ? 0.06 : 0.095)
+      ) {
+        n++;
+        base = p;
+      }
+    }
+    return n;
+  }
   public getTaskRewardAndSuccess(): { reward: number; taskSuccess: boolean } {
     if (this.objects.length === 0 || this.zones.length === 0) {
       return { reward: 0, taskSuccess: false };
@@ -813,6 +889,10 @@ export class WorkspaceObjectManager {
         w: Number(o.mesh.quaternion.w.toFixed(5)),
       },
       grasped: o.graspedBy !== null,
+      graspedBy: [o.graspedBy, o.graspedBySecond].flatMap((a) => (a ? [a.id] : [])),
+      lifted: !!o.lifted,
+      delivered: !!o.delivered,
+      settledSec: o.settled ?? 0,
       inTargetZone: o.inTargetZone,
     }));
   }

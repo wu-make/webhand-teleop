@@ -71,8 +71,20 @@ export class CaptureRig {
       }
       const id = ++this.serial;
       return new Promise<Uint8Array>((resolve) => {
-        this.jobs.set(id, resolve);
-        this.worker!.postMessage({ id, data, w, h }, [data.buffer]);
+        const timer = setTimeout(() => {
+          if (this.jobs.delete(id)) resolve(new Uint8Array());
+        }, 12000);
+        this.jobs.set(id, (bytes) => {
+          clearTimeout(timer);
+          resolve(bytes);
+        });
+        try {
+          this.worker!.postMessage({ id, data, w, h }, [data.buffer]);
+        } catch {
+          this.jobs.delete(id);
+          clearTimeout(timer);
+          resolve(new Uint8Array());
+        }
       });
     }
     const c = document.createElement('canvas');
@@ -157,7 +169,8 @@ export class CaptureRig {
       result: Promise.allSettled(work)
         .then((results) => {
           const out: Record<string, Uint8Array> = {};
-          for (const r of results) if (r.status === 'fulfilled' && r.value[1].length) out[r.value[0]] = r.value[1];
+          for (const r of results)
+            if (r.status === 'fulfilled' && r.value[1].length) out[r.value[0]] = r.value[1];
           return out;
         })
         .finally(() => {

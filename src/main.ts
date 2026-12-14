@@ -2,6 +2,8 @@ import '@fontsource-variable/space-grotesk/index.css';
 import '@fontsource/ibm-plex-mono/latin-500.css';
 import './style.css';
 import './v5.css';
+import './v6.css';
+import { inspect, poster } from './report';
 import { labels, cabinet, updateGame, joints } from './ui';
 import { profiles, type Profile } from './core/motion';
 import { games } from './scenes/arena';
@@ -172,7 +174,7 @@ class WebHandTeleopApp {
     const validScene = SCENES.some((s) => s.id === urlScene) ? urlScene! : 'kitchen-vla';
     const lang = params.get('lang');
     if (lang === 'zh' || lang === 'en') this.lang = lang;
-    this.bindV5();
+    this.bindWorkspaces();
     this.applyLanguage();
     this.sceneManager.arena.seed =
       params
@@ -197,6 +199,27 @@ class WebHandTeleopApp {
       this.sceneManager.randomizeDomain(seed.slice(0, 64));
     }
 
+    if (this.space === 'play') {
+      const physics = params.get('physics'),
+        speed = params.get('speed');
+      if (speed === 'swift' || speed === 'precise' || speed === 'balanced')
+        document.querySelector<HTMLButtonElement>('[data-speed=' + speed + ']')?.click();
+      if (physics === 'rigid' || physics === 'strict') {
+        const rigid = byId<HTMLInputElement>('dynamics');
+        rigid.checked = true;
+        rigid.dispatchEvent(new Event('change'));
+        this.sceneManager.objects.strict = physics === 'strict';
+      }
+      if (params.get('input') === 'webcam')
+        this.showToast(
+          this.lang === 'zh'
+            ? '原挑战使用摄像头，点击手势操控参与'
+            : 'Camera challenge · select Webcam to match',
+        );
+    }
+    this.sceneManager.arena.expectedInput = params.get('input') === 'webcam' ? 'webcam' : 'mouse';
+    this.sceneManager.arena.category = this.category();
+    this.sceneManager.arena.recall(validScene, byId<HTMLInputElement>('dynamics').checked);
     this.sceneManager.arena.challenge = Math.max(0, Math.min(999999, Number(params.get('beat')) || 0));
     const urlDigit = params.get('digit');
     if (validScene === 'digit-studio' && urlDigit !== null) {
@@ -243,7 +266,11 @@ class WebHandTeleopApp {
     this.syncRecordingButtons();
     requestAnimationFrame(() => window.dispatchEvent(new Event('resize')));
   }
-  private bindV5() {
+  private category() {
+    const m = this.sceneManager;
+    return [m.getArmDof(), this.controlMode, m.profile, m.objects.strict ? 'strict' : 'free'].join('-');
+  }
+  private bindWorkspaces() {
     const m = this.sceneManager,
       r = this.recorder;
     const input = (id: string) => byId<HTMLInputElement>(id);
@@ -273,7 +300,15 @@ class WebHandTeleopApp {
           return;
         }
       }
-      if (m.getSceneId() === initial && this.space === 'play') m.begin(performance.now());
+      if (m.getSceneId() === initial && this.space === 'play') {
+        if (input('dynamics').disabled) return;
+        if (m.arena.challenge && m.arena.expectedInput !== this.controlMode) {
+          this.showToast(zh() ? '已切换输入方式，本局单独计分' : 'Different input · separate score');
+          m.arena.challenge = 0;
+        }
+        m.arena.category = this.category();
+        m.begin(performance.now());
+      }
     };
     click('play', launch);
     click('again', launch);
@@ -283,12 +318,24 @@ class WebHandTeleopApp {
       void launch();
     });
     input('ghost').onchange = () => (m.arena.ghost = input('ghost').checked);
-    const share = async () => {
+    const link = () => {
       const url = new URL(location.pathname, location.origin);
       url.searchParams.set('scene', m.getSceneId());
       url.searchParams.set('seed', m.arena.seed);
       url.searchParams.set('dof', String(m.getArmDof()));
       if (m.arena.score) url.searchParams.set('beat', String(m.arena.score));
+      url.searchParams.set('input', this.controlMode);
+      url.searchParams.set(
+        'physics',
+        m.objects.strict ? 'strict' : m.objects.realistic ? 'rigid' : 'assisted',
+      );
+      url.searchParams.set('speed', m.profile);
+      url.searchParams.set('lang', this.lang);
+      return url;
+    };
+    click('poster', () => poster(m, link().href, this.lang));
+    const share = async () => {
+      const url = link();
       try {
         await navigator.clipboard.writeText(url.href);
         this.showToast(zh() ? '挑战链接已复制' : 'Challenge link copied');
@@ -348,15 +395,34 @@ class WebHandTeleopApp {
       }, 1000);
     });
     input('surface').onchange = () => (m.surface = input('surface').checked);
-    input('two-hands').onchange = () => (m.twoHands = input('two-hands').checked);
+    input('two-hands').onchange = () => {
+      m.twoHands = input('two-hands').checked;
+      m.clearBias();
+    };
+    input('palm-hold').onchange = () => {
+      this.palmHold = input('palm-hold').checked;
+      if (this.heldByPalm) this.setClutch(false);
+    };
+    input('depth-lock').onchange = () => {
+      m.depthLock = input('depth-lock').checked;
+    };
+    input('strict').onchange = () => {
+      m.objects.strict = input('strict').checked;
+      if (m.objects.strict && !input('dynamics').checked) {
+        input('dynamics').checked = true;
+        input('dynamics').dispatchEvent(new Event('change'));
+      }
+    };
     input('pinch').oninput = () => this.tracker.setPinchFilter(+input('pinch').value);
     input('dynamics').onchange = async () => {
       const box = input('dynamics');
       box.disabled = true;
       try {
+        if (!box.checked) m.objects.strict = input('strict').checked = false;
         await m.objects.usePhysics(box.checked);
       } catch {
         box.checked = false;
+        m.objects.strict = input('strict').checked = false;
         this.showToast(zh() ? '物理引擎加载失败' : 'Could not load physics');
       } finally {
         box.disabled = false;
@@ -402,6 +468,10 @@ class WebHandTeleopApp {
       try {
         await ready.get(ep);
         if (persist) {
+          if (ep.frames.length < 2) {
+            this.showToast(zh() ? '短片段已留在队列中' : 'Short segment retained in queue');
+            return;
+          }
           const res = await exportEpisode(ep, 'lerobot-zip', dir);
           if (!res.savedToFolder) throw Error('Disk unavailable');
           r.removeEpisode(ep.meta.episodeId);
@@ -426,7 +496,7 @@ class WebHandTeleopApp {
       else this.setClutch(false);
     });
     window.addEventListener('beforeunload', (e) => {
-      if (r.isRecording() || this.saving) {
+      if (r.isRecording() || this.saving || r.hasData()) {
         e.preventDefault();
         e.returnValue = '';
       }
@@ -444,7 +514,7 @@ class WebHandTeleopApp {
     });
   }
 
-  private recordStart(now: number) {
+  private recordStart(now: number, previous?: RecordedEpisode) {
     const r = this.recorder,
       m = this.sceneManager;
     if (!this.samples) {
@@ -452,11 +522,15 @@ class WebHandTeleopApp {
       this.volume = 0;
     }
     this.samples++;
+    r.landmarks = byId<HTMLInputElement>('landmarks').checked;
     r.environment = {
+      landmarks: r.landmarks,
       session: this.sessionId,
       segment: this.volume++,
       seed: m.randomSeed,
-      physics: m.objects.realistic ? 'rapier' : 'assisted',
+      physics: m.objects.strict ? 'contact' : m.objects.realistic ? 'rapier' : 'assisted',
+      twoHands: m.twoHands,
+      depthLock: m.depthLock,
       profile: m.profile,
       rgbHz: r.getRgbMaxHz() || r.getTargetHz(),
       simulationHz: 100,
@@ -465,7 +539,15 @@ class WebHandTeleopApp {
       toolOffsets: m.arms.map((a) => a.toolOffset),
     };
     r.resolution = m.rig.size;
-    r.start(m.getSceneId(), m.getArmDof(), this.controlMode, byId<HTMLInputElement>('inp-instruction').value, now);
+    if (previous) r.continueSegment(previous.frames.at(-1)!, now);
+    else
+      r.start(
+        m.getSceneId(),
+        m.getArmDof(),
+        this.controlMode,
+        byId<HTMLInputElement>('inp-instruction').value,
+        now,
+      );
     this.syncRecordingButtons();
   }
   private renderSceneTabs(): void {
@@ -512,6 +594,11 @@ class WebHandTeleopApp {
     }
     this.sceneManager.loadScene(id);
     this.sceneManager.arena.challenge = 0;
+    if (this.space === 'play') {
+      this.sceneManager.objects.strict = false;
+      byId<HTMLInputElement>('strict').checked = false;
+    }
+    this.sceneManager.arena.category = this.category();
     this.sceneManager.arena.recall(id, id === 'tower');
     this.setClutch(false);
     if (this.space === 'play' && id !== 'tower') {
@@ -602,10 +689,15 @@ class WebHandTeleopApp {
           <span class="ep-row-sub">${ep.meta.totalSteps}f · ${ep.meta.effectiveHz.toFixed(0)}Hz · Smooth ${ep.meta.smoothnessScore}</span>
         </div>
         <div class="ep-row-actions">
+          <button class="mini-btn" data-act="inspect" title="Inspect">QC</button>
           <button class="mini-btn" data-act="replay" title="Replay 3D">▶</button>
           <button class="mini-btn" data-act="del" title="Delete">✕</button>
         </div>`;
 
+      row.querySelector('[data-act="inspect"]')?.addEventListener('click', async () => {
+        await ready.get(ep);
+        inspect(ep, this.lang);
+      });
       row.querySelector('[data-act="replay"]')?.addEventListener('click', () => this.startReplay(ep));
       row.querySelector('[data-act="del"]')?.addEventListener('click', () => {
         if (this.replayEpisode?.meta.episodeId === ep.meta.episodeId) this.stopReplay();
@@ -744,6 +836,10 @@ class WebHandTeleopApp {
     this.setClutch(false);
     this.sceneManager.clearBias();
     this.controlMode = mode;
+    if (this.space === 'play' && this.sceneManager.arena.phase === 'ready') {
+      this.sceneManager.arena.category = this.category();
+      this.sceneManager.arena.recall(this.sceneManager.getSceneId(), this.sceneManager.objects.realistic);
+    }
     document.body.dataset.input = mode;
     for (const btn of document.querySelectorAll<HTMLButtonElement>('#mode-selector .seg-btn')) {
       btn.classList.toggle('active', btn.dataset.mode === mode);
@@ -755,7 +851,12 @@ class WebHandTeleopApp {
     this.renderContextualBar();
   }
 
+  private palmHold = false;
+  private heldByPalm = false;
+  private palmSince = 0;
   private setClutch(on: boolean): void {
+    this.heldByPalm = false;
+    this.palmSince = 0;
     this.sceneManager.setClutchActive(on);
     this.hudClutchBadgeEl.classList.toggle('hidden', !on);
     byId('btn-clutch').classList.toggle('btn-primary', on);
@@ -866,7 +967,7 @@ class WebHandTeleopApp {
     btnExport.disabled = rec || !hasData;
     document
       .querySelectorAll<HTMLInputElement>(
-        '.panel-vla input,.panel-vla select,#dynamics,#btn-randomize,#btn-reset-scene,#btn-export-batch,#btn-pick-folder,.ep-row button',
+        '.panel-vla input,.panel-vla select,#strict,#palm-hold,#two-hands,#depth-lock,#dynamics,#btn-randomize,#btn-reset-scene,#btn-export-batch,#btn-pick-folder,.ep-row button',
       )
       .forEach((e) => (e.disabled = rec));
     document.body.classList.toggle('recording', rec);
@@ -1075,7 +1176,9 @@ class WebHandTeleopApp {
       if (handle) {
         this.saveDirHandle = handle;
         byId('lbl-folder-name').textContent = `📁 ${handle.name}`;
-        this.showToast(this.lang === 'zh' ? `已绑定本地目录：${handle.name}` : `Bound folder: ${handle.name}`);
+        this.showToast(
+          this.lang === 'zh' ? `已绑定本地目录：${handle.name}` : `Bound folder: ${handle.name}`,
+        );
       }
     });
 
@@ -1155,7 +1258,8 @@ class WebHandTeleopApp {
 
     this.replayScrubberEl.addEventListener('input', () => {
       this.replayPaused = true;
-      this.replayFrameFloat = this.replayEpisode?.frames[Number(this.replayScrubberEl.value)].timestampMs ?? 0;
+      this.replayFrameFloat =
+        this.replayEpisode?.frames[Number(this.replayScrubberEl.value)].timestampMs ?? 0;
       if (this.replayEpisode) {
         const idx = Number(this.replayScrubberEl.value);
         this.sceneManager.applyReplayFrame(this.replayEpisode.frames[idx]);
@@ -1182,7 +1286,8 @@ class WebHandTeleopApp {
         e.target instanceof HTMLTextAreaElement
       )
         return;
-      if (e.key === ' ' && e.target instanceof HTMLButtonElement && e.target.matches(':focus-visible')) return;
+      if (e.key === ' ' && e.target instanceof HTMLButtonElement && e.target.matches(':focus-visible'))
+        return;
       if (e.code === 'Space') {
         e.preventDefault();
         if (this.space === 'play' && this.controlMode === 'mouse') {
@@ -1329,7 +1434,10 @@ class WebHandTeleopApp {
    * Zero-allocation telemetry updater: builds DOM nodes only when arm layout/DOF changes,
    * then mutates textContent in place (zero GC churn / DOM layout thrashing).
    */
-  private updateTelemetryCardsInPlace(arms: ArmTelemetry[], art: ArticulatedStateTelemetry | undefined): void {
+  private updateTelemetryCardsInPlace(
+    arms: ArmTelemetry[],
+    art: ArticulatedStateTelemetry | undefined,
+  ): void {
     const key = `${arms.map((a) => `${a.id}:${a.dof}`).join('|')}|${art ? '1' : '0'}`;
     if (key !== this.telemCacheKey) {
       this.telemCacheKey = key;
@@ -1399,17 +1507,41 @@ class WebHandTeleopApp {
       byId('callout').hidden = false;
       byId('callout').textContent = zh ? '离合中' : 'HOLD';
     }
+    const live = byId('live-hand');
+    live.hidden = this.controlMode !== 'webcam' || !this.tracker.getStatus().cameraActive;
+    if (!live.hidden) {
+      const h = this.tracker.getHands();
+      live.textContent = [h.left, h.right]
+        .map(
+          (x) =>
+            x.side[0].toUpperCase() +
+            '   ' +
+            (!x.observed
+              ? zh
+                ? '等待'
+                : 'HOLD'
+              : (zh ? '捏合 ' : 'PINCH ') +
+                Math.round(x.pinchAmount * 100) +
+                '%   Z ' +
+                Math.round(x.targetPos.z * 1000) +
+                'mm   ' +
+                Math.round(x.confidence * 100) +
+                '%'),
+        )
+        .join('\n');
+    }
     const sorted = [...this.frameCosts].sort((a, b) => a - b);
     const p95 = sorted[Math.floor(sorted.length * 0.95)] || 0;
-    const error = Math.max(...m.arms.map((a) => a.trackingError * 1000), 0);
+    const error = Math.max(...m.arms.filter((a) => !a.manual).map((a) => a.trackingError * 1000), 0);
     const limited = m.arms.some((a) => !a.manual && a.ikError > 0.001);
     byId('diagnostics').textContent =
       'P95 ' +
       p95.toFixed(1) +
       ' ms · TCP Δ ' +
-      error.toFixed(1) +
+      (m.arms.some((a) => a.manual) ? '—' : error.toFixed(1)) +
       ' mm' +
       (limited ? (zh ? ' · 超出工作空间' : ' · OUT OF REACH') : '') +
+      (m.arms.some((a) => a.constrained) ? (zh ? ' · 碰撞限位' : ' · CLEARANCE LIMIT') : '') +
       (this.controlMode === 'webcam'
         ? ' · CAM ' +
           Math.round(this.tracker.cameraFps) +
@@ -1423,7 +1555,11 @@ class WebHandTeleopApp {
           ' ms'
         : '');
     byId('capture-info').textContent =
-      (zh ? '缺图 ' : 'Dropped ') + this.recorder.dropped + ' · ' + (zh ? '写入中 ' : 'Saving ') + this.saving;
+      (zh ? '缺图 ' : 'Dropped ') +
+      this.recorder.dropped +
+      ' · ' +
+      (zh ? '写入中 ' : 'Saving ') +
+      this.saving;
     this.hudFpsEl.textContent = `${this.renderFps} FPS`;
 
     const evalRes = this.sceneManager.getTaskRewardAndSuccess();
@@ -1517,7 +1653,7 @@ class WebHandTeleopApp {
           this.lang === 'zh' ? '设备过载，已保留当前片段' : 'Overloaded. Retained the current segment.',
         );
       }
-      this.sceneManager.arena.tick(nowMs);
+
       this.lastFrameMs = nowMs;
 
       this.fpsFrames++;
@@ -1550,10 +1686,29 @@ class WebHandTeleopApp {
           r = this.recorder;
         while (simTime + 10 <= nowMs + 0.0001) {
           simTime += 10;
-          const res = m.update(0.01, this.controlMode, hands, nowMs);
+          const frame = this.controlMode === 'webcam' ? this.tracker.sampleAt(simTime) : undefined;
+          const source = frame?.hands ?? hands;
+          if (frame && this.palmHold && m.arms.length === 1) {
+            const palm = source.left;
+            if (palm.observed && palm.digit === 5 && palm.confidence > 0.65 && source.right.observed) {
+              this.palmSince ||= simTime;
+              if (!m.isClutchActive() && simTime - this.palmSince >= 350) {
+                this.setClutch(true);
+                this.heldByPalm = true;
+              }
+            } else {
+              this.palmSince = 0;
+              if (this.heldByPalm && palm.observed && palm.digit !== 5 && source.right.observed)
+                this.setClutch(false);
+            }
+          }
+          const res = m.update(0.01, this.controlMode, source, simTime);
           activeDigit = res.activeDigit;
           if (r.due(simTime)) {
-            r.inputTimeMs = this.controlMode === 'webcam' ? this.tracker.lastInput : undefined;
+            r.inputTimeMs = frame?.at;
+            r.availableMs = frame?.available;
+            r.tracking = frame?.hands;
+            r.clutch = m.isClutchActive();
             r.maybeSample(
               simTime,
               m.getSceneId(),
@@ -1561,7 +1716,10 @@ class WebHandTeleopApp {
               this.controlMode,
               m.getArmTelemetries(),
               m.getObjectTelemetries(),
-              { left: hands.left.digit, right: hands.right.digit },
+              {
+                left: frame?.hands.left.observed ? source.left.digit : null,
+                right: frame?.hands.right.observed ? source.right.digit : null,
+              },
               m.getTaskRewardAndSuccess(),
               m.getArticulatedState(),
               () => m.captureDualRgbObservations(),
@@ -1571,8 +1729,8 @@ class WebHandTeleopApp {
               this.saveDirHandle &&
               (r.duration >= 20 || r.memory > 96 * 1024 * 1024)
             ) {
-              r.stop('segment');
-              if (this.saving < 3) this.recordStart(simTime + 10);
+              const segment = r.stop('segment');
+              if (segment && this.saving < 3) this.recordStart(simTime, segment);
               else
                 this.showToast(
                   this.lang === 'zh' ? '写盘较慢，已停止采集' : 'Recording stopped while disk catches up',
@@ -1587,7 +1745,7 @@ class WebHandTeleopApp {
         if (
           this.wsBridge.getStatus().status === 'connected' &&
           !m.isClutchActive() &&
-          (this.controlMode !== 'webcam' || hands.left.detected || hands.right.detected)
+          (this.controlMode !== 'webcam' || m.validTracking(this.tracker.sampleAt(simTime).hands))
         )
           this.wsBridge.maybeStream(
             nowMs,

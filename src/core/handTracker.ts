@@ -52,12 +52,10 @@ export interface TrackerStatus {
  * palm width (5->17), and triangle area (0,5,17).
  * Prevents false depth Z retraction when the user pitches or rolls their hand.
  */
-export function computeTiltInvariantPalmScale(lm: Landmark3D[]): number {
+export function computeTiltInvariantPalmScale(lm: Landmark3D[], aspect = 1): number {
   if (lm.length < 18) return 0.18;
-  const p0 = lm[0];
-  const p5 = lm[5];
-  const p9 = lm[9];
-  const p17 = lm[17];
+  // Normalized coordinates use different units along x and y.
+  const [p0, p5, p9, p17] = [0, 5, 9, 17].map((i) => ({ x: lm[i].x * aspect, y: lm[i].y }));
 
   const palmLen = Math.hypot(p0.x - p9.x, p0.y - p9.y);
   const palmWidth = Math.hypot(p5.x - p17.x, p5.y - p17.y);
@@ -88,12 +86,73 @@ export class HandTracker {
   }
   private spans = { x: 0.4, y: 0.36, z: 0.24, open: 0, closed: 1 };
   private calibration?: number[][];
+  private calibratingSide?: HandSide;
+  private wristMotion: { left: Vec3; right: Vec3 } = {
+    left: { x: 0, y: 0, z: 0 },
+    right: { x: 0, y: 0, z: 0 },
+  };
+  private associate(
+    points: Landmark3D[][],
+    labels: { categoryName?: string; score?: number }[][],
+    t: number,
+  ): HandSide[] {
+    const cost = (i: number, k: HandSide) => {
+      const p = points[i]?.[0],
+        cat = labels[i]?.[0];
+      const named = (cat?.categoryName ?? 'Right').toLowerCase() === 'left';
+      const side = named !== this.mirrored ? 'left' : 'right';
+      const old = this.hands[k].landmarks[0],
+        age = t - this.lastSeenMs[k],
+        v = this.wristMotion[k];
+      const penalty = k === side ? 0 : 0.045 + 0.08 * (cat?.score ?? 0.5);
+      if (!p || !old || age > 240) return 0.15 + penalty;
+      return (
+        Math.min(
+          0.31,
+          Math.hypot(p.x - old.x - v.x * Math.min(age, 60), p.y - old.y - v.y * Math.min(age, 60)),
+        ) + penalty
+      );
+    };
+    const second = points.length >= 2;
+    const l = cost(0, 'left') + (second ? cost(1, 'right') : 0);
+    const r = cost(0, 'right') + (second ? cost(1, 'left') : 0);
+    return l < r ? ['left', 'right'] : ['right', 'left'];
+  }
+  private fits: Partial<
+    Record<HandSide, { spans: HandTracker['spans']; center: HandTracker['centerOffset'] }>
+  > = {};
+  private history: { at: number; available: number; hands: Record<HandSide, HandPoseState> }[] = [];
+  private empty = {
+    left: this.createDefaultHand('left', { x: 0, y: 0.28, z: 0.18 }),
+    right: this.createDefaultHand('right', { x: 0, y: 0.28, z: 0.18 }),
+  };
+  sampleAt(t: number) {
+    while (this.history.length > 1 && this.history[1].available <= t) this.history.shift();
+    const h = this.history[0];
+    if (!h || h.available > t || t - h.at > this.lossGraceMs)
+      return { hands: this.empty, at: undefined, available: undefined };
+    return h;
+  }
+  private lost(k: HandSide) {
+    this.hands[k] = {
+      ...this.hands[k],
+      detected: false,
+      observed: false,
+      digit: null,
+      gestureName: 'Idle',
+      confidence: 0,
+      landmarks: [],
+      worldLandmarks: [],
+    };
+  }
+
   private recovering = { left: -1, right: -1 };
   public setPinchFilter(s: number) {
     for (const f of Object.values(this.pinchFilters)) f.setParams(5 - 4 * s, 0.18);
   }
   public calibrate(start: boolean) {
     if (start) {
+      this.calibratingSide = undefined;
       this.calibration = [];
       return false;
     }
@@ -104,7 +163,7 @@ export class HandTracker {
       a.map((row) => row[i]).sort((x, y) => x - y)[Math.floor((a.length - 1) * f)];
     const range = (i: number) => quant(i, 0.96) - quant(i, 0.04);
     if (range(0) < 0.12 || range(1) < 0.1 || range(2) < 0.035 || range(3) < 0.3) return false;
-    this.spans = {
+    const spans = {
       x: clamp(range(0) / 2, 0.16, 0.5),
       y: clamp(range(1) / 2, 0.14, 0.42),
       z: clamp(range(2) / 2, 0.055, 0.3),
@@ -112,9 +171,11 @@ export class HandTracker {
       closed: quant(3, 0.96),
     };
     const mid = (i: number) => (quant(i, 0.96) + quant(i, 0.04)) / 2;
-    this.centerOffset = { x: mid(0), y: mid(1), palmSize: mid(2) };
+    if (!this.calibratingSide) return false;
+    this.fits[this.calibratingSide] = { spans, center: { x: mid(0), y: mid(1), palmSize: mid(2) } };
+    this.posFilters[this.calibratingSide].reset();
     try {
-      localStorage.setItem('wh-fit-v5', JSON.stringify([this.spans, this.centerOffset]));
+      localStorage.setItem('wh-fit-v6', JSON.stringify(this.fits));
     } catch {}
     return true;
   }
@@ -214,10 +275,19 @@ export class HandTracker {
     this.overlayCanvas = overlayCanvas;
     this.overlayCtx = overlayCanvas.getContext('2d');
     try {
-      const [sp, ctr] = JSON.parse(localStorage.getItem('wh-fit-v5') || '[]');
-      if (sp?.x > 0 && sp.y > 0 && sp.z > 0 && sp.closed > sp.open && Number.isFinite(ctr?.palmSize)) {
-        this.spans = sp;
-        this.centerOffset = ctr;
+      const fits = JSON.parse(localStorage.getItem('wh-fit-v6') || '{}');
+      for (const k of ['left', 'right'] as const) {
+        const fit = fits?.[k],
+          s = fit?.spans,
+          c = fit?.center;
+        if (
+          s?.x > 0 &&
+          s.y > 0 &&
+          s.z > 0 &&
+          s.closed > s.open &&
+          [c?.x, c?.y, c?.palmSize].every(Number.isFinite)
+        )
+          this.fits[k] = fit;
       }
     } catch {}
     this.setFilterStrength(0.45);
@@ -241,12 +311,11 @@ export class HandTracker {
   }
 
   public setFilterStrength(smoothness01: number): void {
-    const minCutoff = 3.2 - smoothness01 * 2.4;
-    const beta = 0.22 - smoothness01 * 0.15;
+    const minCutoff = 3.5 - smoothness01 * 2.6;
+    const beta = 46 - smoothness01 * 38;
     this.posFilters.left.setParams(minCutoff, beta);
     this.posFilters.right.setParams(minCutoff, beta);
-    this.eulerFilters.left.setParams(minCutoff, beta * 0.6);
-    this.eulerFilters.right.setParams(minCutoff, beta * 0.6);
+    for (const e of Object.values(this.eulerFilters)) e.setParams(minCutoff, 0.8);
   }
 
   public getStatus(): TrackerStatus {
@@ -275,7 +344,14 @@ export class HandTracker {
   public recenter(): void {
     const sample = this.lastRawPalm[this.lastSeenMs.right >= this.lastSeenMs.left ? 'right' : 'left'];
     if (sample) {
-      this.centerOffset = { x: sample.x, y: sample.y, palmSize: clamp(sample.s, 0.11, 0.36) };
+      for (const k of ['left', 'right'] as const) {
+        const p = this.lastRawPalm[k];
+        if (p && this.hands[k].detected)
+          this.fits[k] = {
+            spans: this.fits[k]?.spans ?? this.spans,
+            center: { x: p.x, y: p.y, palmSize: clamp(p.s, 0.08, 0.6) },
+          };
+      }
     } else {
       this.centerOffset = { x: 0.5, y: 0.54, palmSize: 0.2 };
     }
@@ -406,8 +482,10 @@ export class HandTracker {
     this.videoEl.srcObject = null;
     this.status.cameraActive = false;
     this.status.fps = 0;
-    this.hands.left.detected = false;
-    this.hands.right.detected = false;
+    this.history = [];
+    this.lost('left');
+    this.lost('right');
+    this.recovering = { left: -1, right: -1 };
     this.lastSeenMs.left = -9999;
     this.lastSeenMs.right = -9999;
     if (this.overlayCtx) {
@@ -419,7 +497,8 @@ export class HandTracker {
     if (nowMs - this.lastInput > this.lossGraceMs) {
       this.status.fps = 0;
       if (this.hands.left.detected || this.hands.right.detected) {
-        this.hands.left.detected = this.hands.right.detected = false;
+        this.lost('left');
+        this.lost('right');
         this.drawOverlay();
       }
     }
@@ -473,29 +552,30 @@ export class HandTracker {
     const worldList = result.worldLandmarks ?? [];
     const handednessList = result.handedness ?? [];
 
-    for (let i = 0; i < lmList.length; i++) {
+    const assignments = this.associate(lmList, handednessList, nowMs);
+    for (let i = 0; i < Math.min(2, lmList.length); i++) {
       const lm = lmList[i] as Landmark3D[];
       const wlm = (worldList[i] ?? lm) as Landmark3D[];
       const cat = handednessList[i]?.[0];
-      const rawName = (cat?.categoryName ?? 'Right').toLowerCase();
-      const score = cat?.score ?? 0.9;
-
-      let side: HandSide = rawName === 'left' ? 'right' : 'left';
-      if (!this.mirrored) {
-        side = rawName === 'left' ? 'left' : 'right';
-      }
-      const dist = (s: HandSide) => {
-        const prev = this.hands[s].landmarks[0];
-        return prev && nowMs - this.lastSeenMs[s] < 240 ? Math.hypot(prev.x - lm[0].x, prev.y - lm[0].y) : 1;
-      };
-      const alt = side === 'left' ? 'right' : 'left';
-      if (!seen[alt] && dist(alt) < 0.14 && dist(alt) + 0.08 < dist(side)) side = alt;
-      if (seen[side]) {
-        side = side === 'left' ? 'right' : 'left';
-      }
+      if (
+        lm.length < 21 ||
+        wlm.length < 21 ||
+        lm.some((p) => !Number.isFinite(p.x + p.y + p.z)) ||
+        wlm.some((p) => !Number.isFinite(p.x + p.y + p.z))
+      )
+        continue;
+      const side = assignments[i],
+        score = cat?.score ?? 0.9;
+      const age = nowMs - this.lastSeenMs[side],
+        old = this.hands[side].landmarks[0];
+      this.wristMotion[side] =
+        old && age > 0 && age < 150
+          ? { x: (lm[0].x - old.x) / age, y: (lm[0].y - old.y) / age, z: 0 }
+          : { x: 0, y: 0, z: 0 };
       seen[side] = true;
-      if (!this.hands[side].detected && this.lastSeenMs[side] > 0) {
+      if ((!this.hands[side].detected || age > this.lossGraceMs) && this.lastSeenMs[side] > 0) {
         this.recovering[side] = nowMs;
+        this.posFilters[side].reset();
         this.eulerFilters[side].reset(this.hands[side].targetEuler);
         this.pinchFilters[side].reset(this.hands[side].pinchAmount);
       }
@@ -503,14 +583,18 @@ export class HandTracker {
 
       const px = (lm[0].x + lm[5].x + lm[9].x + lm[17].x) / 4;
       const py = (lm[0].y + lm[5].y + lm[9].y + lm[17].y) / 4;
-      const palmSize = computeTiltInvariantPalmScale(lm);
+      const palmSize = computeTiltInvariantPalmScale(
+        lm,
+        this.videoEl.videoWidth / this.videoEl.videoHeight || 1,
+      );
       this.lastRawPalm[side] = { x: px, y: py, s: palmSize };
 
       const gain = this.workspaceGain,
-        spans = this.spans;
-      const normX = (this.mirrored ? this.centerOffset.x - px : px - this.centerOffset.x) * 2.0;
-      const normY = (this.centerOffset.y - py) * 2.0;
-      const normZ = (palmSize - this.centerOffset.palmSize) * 2.9;
+        spans = this.fits[side]?.spans ?? this.spans,
+        center = this.fits[side]?.center ?? this.centerOffset;
+      const normX = (this.mirrored ? center.x - px : px - center.x) * 2;
+      const normY = (center.y - py) * 2;
+      const normZ = (palmSize - center.palmSize) * 2.9;
 
       const rawTarget: Vec3 = {
         x: clamp((normX * 0.48 * gain * 0.4) / spans.x, -0.62, 0.62),
@@ -523,7 +607,10 @@ export class HandTracker {
       const filteredEuler = this.eulerFilters[side].filter(rawEuler, nowSec);
 
       const amount = computePinchAmount(wlm);
-      if (i === 0) this.calibration?.push([px, py, palmSize, amount]);
+      if (this.calibration && score >= 0.6) {
+        this.calibratingSide ??= side;
+        if (side === this.calibratingSide) this.calibration.push([px, py, palmSize, amount]);
+      }
       const rawPinch = clamp((amount - spans.open) / (spans.closed - spans.open), 0, 1);
       if (this.recovering[side] >= 0) {
         const u = clamp((nowMs - this.recovering[side]) / 220, 0, 1);
@@ -531,7 +618,13 @@ export class HandTracker {
           filteredPos[key] = this.hands[side].targetPos[key] * (1 - u) + filteredPos[key] * u;
         if (u >= 1) this.recovering[side] = -1;
       }
-      const filteredPinch = clamp(this.pinchFilters[side].filter(rawPinch, nowSec), 0, 1);
+      let filteredPinch = clamp(this.pinchFilters[side].filter(rawPinch, nowSec), 0, 1);
+      if (this.recovering[side] >= 0) {
+        const u = clamp((nowMs - this.recovering[side]) / 220, 0, 1);
+        filteredPinch = this.hands[side].pinchAmount * (1 - u) + filteredPinch * u;
+        for (const key of ['x', 'y', 'z'] as const)
+          filteredEuler[key] = this.hands[side].targetEuler[key] * (1 - u) + filteredEuler[key] * u;
+      }
 
       const fingers = extractFingerAngles(wlm);
       const { digit, gestureName, openness } = recognizeDigitAndGesture(wlm, fingers, filteredPinch);
@@ -540,6 +633,9 @@ export class HandTracker {
         side,
         detected: true,
         confidence: score,
+        observed: true,
+        seenMs: nowMs,
+        worldLandmarks: wlm,
         targetPos: filteredPos,
         targetEuler: filteredEuler,
         pinchAmount: filteredPinch,
@@ -556,14 +652,20 @@ export class HandTracker {
       if (!seen[side]) {
         const elapsed = nowMs - this.lastSeenMs[side];
         if (elapsed > this.lossGraceMs) {
-          this.hands[side].detected = false;
-          this.hands[side].landmarks = [];
+          this.lost(side);
         } else {
-          this.hands[side].confidence = Math.max(0.1, 1 - elapsed / this.lossGraceMs);
+          this.hands[side] = {
+            ...this.hands[side],
+            observed: false,
+            digit: null,
+            confidence: Math.min(this.hands[side].confidence, Math.max(0, 1 - elapsed / this.lossGraceMs)),
+          };
         }
       }
     }
 
+    this.history.push({ at: nowMs, available: Math.max(nowMs, performance.now()), hands: { ...this.hands } });
+    if (this.history.length > 90) this.history.shift();
     this.drawOverlay();
   }
 

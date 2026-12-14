@@ -52,6 +52,27 @@ export class RobotArm {
   private prevQuat = new THREE.Quaternion();
   private accel: number[] = [];
   public profile: Profile = 'balanced';
+  public guarded = false;
+  public constrained = false;
+  private guardElbow = new THREE.Vector3();
+  private guardWrist = new THREE.Vector3();
+  private guardShoulder = new THREE.Vector3();
+  private guardTip = new THREE.Vector3();
+  private guardSegment = new THREE.Line3();
+  private guardPoint = new THREE.Vector3();
+
+  // Conservative geometric checks for the educational model. The gripper is
+  // represented by its TCP and the links by their centrelines.
+  private clearance() {
+    const e = this.jointNodes[this.config.dof === 7 ? 3 : 2].getWorldPosition(this.guardElbow);
+    const w = this.jointNodes[this.config.dof === 7 ? 5 : 3].getWorldPosition(this.guardWrist);
+    const s = this.jointNodes[1].getWorldPosition(this.guardShoulder);
+    const tip = this.getTcpWorldPosition(this.guardTip);
+    const line = this.guardSegment.set(s, e);
+    const toolDistance = tip.distanceTo(line.closestPointToPoint(tip, true, this.guardPoint));
+    const wristDistance = w.distanceTo(line.closestPointToPoint(w, true, this.guardPoint));
+    return Math.min(e.y - 0.047, w.y - 0.032, tip.y - 0.005, toolDistance - 0.073, wristDistance - 0.084);
+  }
   public ikError = 0;
   public trackingError = 0;
   public swivel: number | undefined;
@@ -89,7 +110,11 @@ export class RobotArm {
       },
     };
 
-    this.root.position.set(this.config.basePosition.x, this.config.basePosition.y, this.config.basePosition.z);
+    this.root.position.set(
+      this.config.basePosition.x,
+      this.config.basePosition.y,
+      this.config.basePosition.z,
+    );
     this.root.rotation.y = this.config.baseYaw;
 
     // Wrist-mounted eye-in-hand camera looking down the tool (+Y) axis
@@ -183,7 +208,10 @@ export class RobotArm {
 
     if (dof === 7) {
       // 7-DOF structure: lower half of upper arm -> J3 Redundant Swivel Ring (Y) -> upper half -> J4 Elbow (X)
-      const lowerUpper = new THREE.Mesh(new THREE.CylinderGeometry(0.048, 0.052, L1 * 0.46, 20), ceramicWhite);
+      const lowerUpper = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.048, 0.052, L1 * 0.46, 20),
+        ceramicWhite,
+      );
       lowerUpper.position.y = L1 * 0.25;
       lowerUpper.castShadow = true;
       j2.add(lowerUpper);
@@ -223,7 +251,10 @@ export class RobotArm {
       fRollLed.rotation.x = Math.PI / 2;
       j5ForearmRoll.add(fRollLed);
 
-      const forearmUpper = new THREE.Mesh(new THREE.CylinderGeometry(0.034, 0.039, L2 * 0.42, 20), ceramicWhite);
+      const forearmUpper = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.034, 0.039, L2 * 0.42, 20),
+        ceramicWhite,
+      );
       forearmUpper.position.y = L2 * 0.22;
       forearmUpper.castShadow = true;
       j5ForearmRoll.add(forearmUpper);
@@ -294,7 +325,10 @@ export class RobotArm {
         this.jointNodes = [j1, j2, j3, j4, j5];
         this.jointAxes = ['y', 'x', 'x', 'x', 'y'];
       } else {
-        const rollCollar = new THREE.Mesh(new THREE.CylinderGeometry(0.031, 0.031, L3 * 0.28, 18), darkAnodized);
+        const rollCollar = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.031, 0.031, L3 * 0.28, 18),
+          darkAnodized,
+        );
         rollCollar.position.y = L3 * 0.14;
         j5.add(rollCollar);
 
@@ -329,7 +363,10 @@ export class RobotArm {
     elbowGroup.add(elbowRing);
 
     if (splitFor7Dof) {
-      const lowerForearm = new THREE.Mesh(new THREE.CylinderGeometry(0.039, 0.043, L2 * 0.5, 20), ceramicWhite);
+      const lowerForearm = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.039, 0.043, L2 * 0.5, 20),
+        ceramicWhite,
+      );
       lowerForearm.position.y = L2 * 0.27;
       lowerForearm.castShadow = true;
       elbowGroup.add(lowerForearm);
@@ -443,8 +480,7 @@ export class RobotArm {
     this.goal.set(worldTarget.x, worldTarget.y, worldTarget.z);
     const cfg = {
       ...this.config,
-      swivelAngle:
-        swivelOverride ?? this.swivel ?? clamp((worldTarget.x - this.config.basePosition.x) * 0.55, -0.45, 0.45),
+      swivelAngle: swivelOverride ?? this.swivel ?? 0,
     };
     const sol = toolIK(
       worldTarget,
@@ -532,6 +568,9 @@ export class RobotArm {
   public update(dt: number): void {
     const safeDt = Math.max(1e-4, Math.min(0.1, dt));
     if (this.manual) this.targetJoints = [...this.manual];
+    const before = this.manual || this.guarded ? [...this.currentJoints] : null;
+    const clearance = before ? this.clearance() : 0;
+    this.constrained = false;
     const n = this.currentJoints.length;
 
     for (let i = 0; i < n; i++) {
@@ -549,19 +588,30 @@ export class RobotArm {
       this.accel[i] = a;
     }
 
-    this.gripperState = lerp(this.gripperState, this.gripperCommand, 1 - Math.exp(-22 * safeDt));
+    this.gripperState = lerp(
+      this.gripperState,
+      this.gripperCommand,
+      1 - Math.exp(-(this.profile === 'swift' ? 39 : 29) * safeDt),
+    );
     if (this.gripper) {
       this.gripper.setClosure(this.gripperState, this.isGrasping);
     }
 
     this.applyJointTransforms();
 
+    if (before && this.clearance() < Math.min(0, clearance) - 1e-7) {
+      this.currentJoints = before;
+      this.accel.fill(0);
+      this.jointVelocities.fill(0);
+      this.applyJointTransforms();
+      this.constrained = true;
+    }
     // Per-tick motion for telemetry. Recorder and bridge difference their own samples.
     this.getTcpWorldPosition(this.tmpPos);
     this.getTcpWorldQuaternion(this.tmpQuat);
     this.tmpEuler.setFromQuaternion(this.tmpQuat, 'XYZ');
 
-    this.trackingError = this.manual ? 0 : this.goal.distanceTo(this.tmpPos);
+    this.trackingError = this.goal.distanceTo(this.tmpPos);
     if (this.hasPrevTcp) {
       this.lastDeltaAction = [
         Number((this.tmpPos.x - this.prevTcpPos.x).toFixed(5)),
@@ -618,6 +668,12 @@ export class RobotArm {
     return {
       id: this.id,
       dof: this.config.dof,
+      tcpTarget: this.manual ? undefined : { x: this.goal.x, y: this.goal.y, z: this.goal.z },
+      ikError: this.manual ? undefined : this.ikError,
+      trackingError: this.manual ? undefined : this.trackingError,
+      jointAccelerations: [...this.accel],
+      manual: !!this.manual,
+      constrained: this.constrained,
       jointPositions: this.currentJoints.map((v) => Number(v.toFixed(5))),
       jointVelocities: this.jointVelocities.map((v) => Number(v.toFixed(5))),
       targetJointPositions: this.targetJoints.map((v) => Number(v.toFixed(5))),
@@ -640,7 +696,9 @@ export class RobotArm {
       deltaEeAction: [...this.lastDeltaAction] as [number, number, number, number, number, number, number],
       gripperCommand: Number(this.gripperCommand.toFixed(4)),
       gripperState: Number(this.getGripperClosure().toFixed(4)),
-      handJoints: this.dexterousHand ? this.dexterousHand.getJointVector16().map((v) => Number(v.toFixed(4))) : [],
+      handJoints: this.dexterousHand
+        ? this.dexterousHand.getJointVector16().map((v) => Number(v.toFixed(4)))
+        : [],
       targetHandJoints: this.fingerTargets.length ? [...this.fingerTargets] : undefined,
       isGrasping: this.isGrasping,
       graspedObjectId: this.graspedObjectId,

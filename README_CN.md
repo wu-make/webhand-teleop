@@ -1,62 +1,68 @@
-# WebHand Teleop
+# WebHand Teleop　/　V6
 
-**[玩一局](https://wu-make.github.io/webhand-teleop/?scene=claw-arcade&lang=zh) · [操控机械臂](https://wu-make.github.io/webhand-teleop/?mode=control&lang=zh) · [录一段双臂示范](https://wu-make.github.io/webhand-teleop/?mode=research&scene=bimanual-coop&dof=7&lang=zh)** &nbsp; / &nbsp; [English](README.md)
+**[挑战厅](https://wu-make.github.io/webhand-teleop/?lang=zh&mode=play)　·　[遥操作](https://wu-make.github.io/webhand-teleop/?lang=zh&mode=control)　·　[采集工作室](https://wu-make.github.io/webhand-teleop/?lang=zh&mode=research&scene=bimanual-coop&dof=7)**　 / 　[English](README.md)
 
-夹爪下面有一颗值 300 分的金星。点一下把它抓起来，移到右边的粉色奖池，再点一下松手。落稳才算数。
+先试一局。点金星，移到粉色奖池，再点一下。等它落稳，你就拿到了第一笔 300 分。
 
-[![星际抓娃娃实机网页截图，金星就在五颗彩色扭蛋旁边](docs/arcade-zh.jpg)](https://wu-make.github.io/webhand-teleop/?scene=claw-arcade&lang=zh)
+[![六轴夹爪对准金星，右侧是八个可玩关卡](docs/arcade-zh.jpg)](https://wu-make.github.io/webhand-teleop/?lang=zh&scene=claw-arcade)
 
-同一台机械臂有三种玩法。在挑战厅，点选物体就能抓取。切到遥操作，可以自己调手腕、肘部和每个关节。进入采集工作室，就能回头查看夹爪闭合那一刻，两只腕部相机各自拍到了什么。
+同一台机械臂还有两种玩法。在遥操作里，你能控制腕部、肘部和单个关节。在工作室里，你能回到夹爪闭合的那一帧，看看机器人看见了什么。
 
-浏览器需要支持 WebGL 2。鼠标和触屏都能玩，摄像头按需开启。
+浏览器需要支持 WebGL 2。鼠标和触屏都能玩，摄像头可选。
 
-## 一分钟能做什么
+## 八个一分钟挑战
 
-| 关卡 | 试试这样玩 |
+| 关卡 | 第一局可以这样玩 |
 | --- | --- |
-| [星际抓娃娃](https://wu-make.github.io/webhand-teleop/?scene=claw-arcade&lang=zh) | 先抓金星，再连续投放扭蛋。间隔够短可以拿连击加分。 |
-| [方块高塔](https://wu-make.github.io/webhand-teleop/?scene=tower&lang=zh) | 第一块落在薄荷色垫子上。下一块瞄准它的顶面，稳定叠到三层就有 600 分。 |
-| [彩色速递](https://wu-make.github.io/webhand-teleop/?scene=sort&lang=zh) | 方盒进粉色盘，圆柱进薄荷色盘。没抓住的货物会从传送带另一头回来。 |
-| [空中接棒](https://wu-make.github.io/webhand-teleop/?scene=relay&lang=zh) | 左臂提起圆柱，移向黄环。等右臂接稳后，点击右侧托盘。 |
+| [星际抓娃娃](https://wu-make.github.io/webhand-teleop/?lang=zh&scene=claw-arcade) | 金星 300 分，扭蛋 100 分，放到粉色奖池里。 |
+| [方块高塔](https://wu-make.github.io/webhand-teleop/?lang=zh&scene=tower) | 先放稳底座，再点方块顶面。稳定三层能拿 600 分。 |
+| [彩色速递](https://wu-make.github.io/webhand-teleop/?lang=zh&scene=sort) | 抓取传送带上的货物，按颜色分拣。错放扣 25 分。 |
+| [空中接棒](https://wu-make.github.io/webhand-teleop/?lang=zh&scene=relay) | 左臂拿起接力棒，经过黄环，等右臂接稳再放。 |
+| [精密对位](https://wu-make.github.io/webhand-teleop/?lang=zh&scene=precision) | 彩柱和靶心要同色，越接近圆心加分越多。 |
+| [星际厨房](https://wu-make.github.io/webhand-teleop/?lang=zh&scene=chef) | 按番茄、胡萝卜、青椒的顺序上菜。早放的食材要重新拿起。 |
+| [引力实验室](https://wu-make.github.io/webhand-teleop/?lang=zh&scene=gravity) | 预判轨道，收集左侧五颗绕行的小行星。 |
+| [双臂工厂](https://wu-make.github.io/webhand-teleop/?lang=zh&scene=factory) | 左臂从传送带取货，空中交接，右臂送到同色货台。 |
 
-先在练习模式试手。点「开始挑战」才计时。分享链接带上关卡、初始布局种子、机械臂自由度和待超越的成绩。个人最佳成绩和轨迹留在当前浏览器。相同种子可以复用初始布局，物理仿真的过程仍会受操作影响。
+先练习，再点 **开始挑战**。在 6.5 秒内接连交付可以累积连击。清场即结算，也可以提前结束。点击结算页的 **下载轨迹成绩卡**，卡片里的二维码能带朋友进入相同布局。分享链接记录关卡、种子、自由度、输入方式、物理模式、速度和目标分数。摄像头需要玩家主动开启。个人最佳和轨迹只保存在本机浏览器。相同种子保证初始布局，物理过程仍取决于实际操作和仿真步进。
 
 ## 亲手操控
 
-打开[遥操作](https://wu-make.github.io/webhand-teleop/?mode=control&scene=kitchen-vla&lang=zh)。选择鼠标模式后，左右上下移动控制 X、Y，滚轮或 Z 滑块控制前后，按住空格抓取。挑战厅的两次点击操作有自动升降辅助。
+[![七轴机械臂与遥操作控制面板](docs/control-zh.jpg)](https://wu-make.github.io/webhand-teleop/?lang=zh&mode=control&scene=office-vla&dof=7)
 
-打开摄像头后，点「校准手势范围」。用十秒钟上下左右移动、靠近和远离摄像头，最后张手、捏合。把手放在最舒服的位置按 **R** 居中。想挪一下胳膊时，按住 **Shift**，调整手的位置后再松开。单臂桌面场景还可以让左手负责深度和旋转，左手捏合时微调右手的平面位置。
+- **鼠标**　移动控制水平和高度，滚轮或深度滑块调前后，按住空格抓取。挑战厅采用点一下抓、再点一下放的方式。
+- **摄像头**　一次只伸一只手做 10 秒校准。左右上下移动、靠近远离、张开再捏合。换手后可单独再校准。按 R 重设中心，按住 Shift 调整站位。
+- **精调**　单臂模式下可锁定深度。开启双手控制后用右手移动，左手调深度和旋转，左手捏合将移动量降到四分之一。可选的左手张掌悬停需保持 350 ms，双手可见时收拢左手恢复。
+- **七轴**　试着固定夹爪位置，分别拖动倾角、滚转和肘部滑块。严格抓取要求对准后闭合。手动关节和严格模式带桌面及部分连杆间距检查。
 
-可以试试[七轴肘部旋转](https://wu-make.github.io/webhand-teleop/?scene=office-vla&dof=7&mode=control&lang=zh)、[五指灵巧手](https://wu-make.github.io/webhand-teleop/?scene=dexterous-hand&lang=zh)、[工厂装配](https://wu-make.github.io/webhand-teleop/?scene=factory-vla&lang=zh)、[空中写字](https://wu-make.github.io/webhand-teleop/?scene=digit-studio&digit=8&lang=zh)、[双臂钢琴](https://wu-make.github.io/webhand-teleop/?scene=piano-stage&lang=zh)和[手势舞台](https://wu-make.github.io/webhand-teleop/?scene=gesture-dance&lang=zh)。四个挑战场景也能切到遥操作和采集工作室使用。
+还可以试试[灵巧手](https://wu-make.github.io/webhand-teleop/?lang=zh&scene=dexterous-hand)、[双臂抬杆](https://wu-make.github.io/webhand-teleop/?lang=zh&mode=control&scene=bimanual-coop)、[空中写字](https://wu-make.github.io/webhand-teleop/?lang=zh&scene=digit-studio&digit=8)、[钢琴](https://wu-make.github.io/webhand-teleop/?lang=zh&scene=piano-stage)和[律动舞台](https://wu-make.github.io/webhand-teleop/?lang=zh&scene=gesture-dance)。
 
-**仿真范围**　单目摄像头通过手掌表观大小估计深度。机械臂采用教学模型，Rapier 用近似碰撞体模拟自由物体，抓住后的物体由约束跟随夹爪。仿真成功无法证明真机抓取稳定、无碰撞或可以直接迁移。
+单目深度由掌心投影估算。Rapier 用近似碰撞体模拟自由物体，抓住的物体跟随夹持约束。模型用于教学和仿真，无法据此判断真机的碰撞风险或夹持力。
 
 ## 从示范到数据集
 
-[![七轴双臂协同抬起长杆，右侧可选采样率、相机、深度和分卷保存](docs/studio-zh.jpg)](https://wu-make.github.io/webhand-teleop/?mode=research&scene=bimanual-coop&dof=7&lang=zh)
+[![七轴双臂正在协同抬杆，工作室右侧显示录制配置](docs/studio-zh.jpg)](https://wu-make.github.io/webhand-teleop/?lang=zh&mode=research&scene=bimanual-coop&dof=7)
 
-1. 进入[采集工作室](https://wu-make.github.io/webhand-teleop/?mode=research&scene=bimanual-coop&dof=7&lang=zh)，选好输入方式和任务。自动演示产生的是脚本轨迹，数据里会标记来源。
-2. 第一次建议用 30 Hz 状态、15 Hz 图像。录完一段先回放，查看实际频率和缺图数。如果缺图，先调低分辨率或图像频率。
-3. 选择 **WebHand V5 ZIP** 保存。里面有图像、逐步 JSONL、NumPy 数组和元数据。单独导出 NPZ、CSV 或 JSONL 时不含图像文件。不同规格的示范会分组压成多个子包，使用前先解开最外层。
+1. 在工作室选择场景和输入方式。自动演示适合检查采集流程，文件中会明确标为 demo。
+2. 先用 30 Hz 状态和 15 Hz 图像录一段。点 **QC**，拖动时间轴核对目标偏差、奖励和相机画面。点 ▶ 回放。
+3. 下载 **WebHand V6 ZIP**。单独导出的 NPZ、CSV 和 JSONL 不含图片文件。混合配置会分组打包，先解开外层 ZIP。
+4. 长录制可在支持目录写入的浏览器中选择本地目录并开启自动分卷。已写盘的分卷可以保留，未写盘的队列仍可能在关闭页面后丢失。
 
-长时间采集可以在支持目录写入的浏览器里选好文件夹，开启分卷保存。刷新后，已经写完的 ZIP 仍在磁盘上。尚未写完的分卷和内存队列可能丢失。需要休息时点暂停，继续录制会新开一段。
+摄像头模式会保存手势状态和置信度。原始手部关键点默认关闭，可按需勾选。仿真以 100 Hz 推进，摄像头和仿真图像各有采样时钟。详见[数据约定与校验](docs/datasets.md)。
 
-### 跑通一次训练
+### 转换和训练
 
-建议使用独立的 Python 3.11 环境。把下面的 `demo.zip` 换成自己的录制文件，输出路径请使用新名字。
+建议使用 Python 3.11 独立环境。将 demo.zip 换成录制文件，输出路径需要尚未存在。
 
 ```bash
 python -m pip install -r scripts/requirements-v5.txt
-python scripts/dataset_v5.py check demo.zip
-python scripts/dataset_v5.py lerobot demo.zip --out local-dataset
-python scripts/dataset_v5.py hdf5 demo.zip --out demo.h5
-python scripts/dataset_v5.py zarr demo.zip --out demo.zarr
-python scripts/dataset_v5.py train demo.zip --out policy.pt
+python scripts/dataset_v6.py check demo.zip
+python scripts/dataset_v6.py lerobot demo.zip --out local-dataset
+python scripts/dataset_v6.py hdf5 demo.zip --out demo.h5
+python scripts/dataset_v6.py zarr demo.zip --out demo.zarr
+python scripts/dataset_v6.py train demo.zip --out policy.pt
 ```
 
-LeRobot 命令调用官方库写入 v3 数据集，并在本地重新加载。行为克隆示例用当前状态预测下一步关节指令，只报告训练误差。它不使用视觉和语言输入，也没有评估闭环任务成功率。
-
-[数据字段、相机参数、缺帧处理与验证记录](docs/datasets.md)
+[更多导出方式](docs/datasets.md#additional-exports)包括低维 robomimic HDF5、RLDS TFRecord 和 ROS 2 MCAP。训练示例用当前状态预测下一条指令，只验证数据链路。参考[复现测试和限制](docs/verification.md)。
 
 ## 在本地运行
 

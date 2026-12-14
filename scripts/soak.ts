@@ -9,8 +9,8 @@ const arm = new RobotArm({ id: 'main', dof: 6 });
 const sample = arm.getTelemetry();
 let rows = 0,
   images = 0;
-for (let seg = 0; seg < 90; seg++) {
-  recorder.start('office-vla', 6, 'mouse', 'stress test', seg * 20000);
+recorder.start('office-vla', 6, 'mouse', 'stress test', 0);
+for (let seg = 0; seg < 360; seg++) {
   for (let i = 0; i < 2000; i++) {
     recorder.maybeSample(
       seg * 20000 + i * 10,
@@ -31,6 +31,11 @@ for (let seg = 0; seg < 90; seg++) {
   }
   const ep = recorder.stop('segment')!;
   await ready.get(ep);
+  const last = ep.frames.at(-1)!;
+  assert.equal(last.sampleId, (seg + 1) * 2000 - 1);
+  assert.equal(last.sessionMs, (seg + 1) * 20000 - 10);
+  if (seg) assert.equal(ep.frames[0].dtMs, 10);
+  if (seg < 359) recorder.continueSegment(last, last.sessionMs!);
   assert.equal(ep.meta.droppedImages, 0);
   assert.equal(ep.frames.length, 2000);
   rows += ep.frames.length;
@@ -39,6 +44,6 @@ for (let seg = 0; seg < 90; seg++) {
   assert.equal(recorder.getEstimatedRamMB(), 0);
   assert.equal(recorder.hasData(), false);
 }
-assert.equal(rows, 180000);
-assert.equal(images, 54000);
-console.log('30 simulated minutes:', rows, 'state samples,', images, 'synthetic camera buffers, 90 segments.');
+assert.equal(rows, 720000);
+assert.equal(images, 216000);
+console.log('2 simulated hours:', rows, 'state samples,', images, 'synthetic camera buffers, 360 segments.');

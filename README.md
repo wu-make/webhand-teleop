@@ -1,62 +1,68 @@
-# WebHand Teleop
+# WebHand Teleop　/　V6
 
-**[Play a round](https://wu-make.github.io/webhand-teleop/?scene=claw-arcade&lang=en) · [Drive an arm](https://wu-make.github.io/webhand-teleop/?mode=control&lang=en) · [Record a demonstration](https://wu-make.github.io/webhand-teleop/?mode=research&scene=bimanual-coop&dof=7&lang=en)** &nbsp; / &nbsp; [简体中文](README_CN.md)
+**[Play a round](https://wu-make.github.io/webhand-teleop/?lang=en&mode=play) · [Drive an arm](https://wu-make.github.io/webhand-teleop/?lang=en&mode=control) · [Record a demonstration](https://wu-make.github.io/webhand-teleop/?lang=en&mode=research&scene=bimanual-coop&dof=7)**　 / 　[简体中文](README_CN.md)
 
-There's a gold star worth 300 points right under the claw. Pick it up, move over the pink tray and let go. You have a minute.
+Tap the gold star. Move over the pink tray. Tap again. When the star settles, you have your first 300 points.
 
-[![Cosmic Claw running in the browser. A six-axis arm reaches over five capsules and a gold star.](public/cover.jpg)](https://wu-make.github.io/webhand-teleop/?scene=claw-arcade&lang=en)
+[![A six-axis claw above the gold star and eight playable challenges](public/cover.jpg)](https://wu-make.github.io/webhand-teleop/?lang=en&scene=claw-arcade)
 
-The same robot runs in all three workspaces. Arcade helps you land a grab with a tap. Control gives you the wrist, the elbow and individual joints. Studio records the scene, including what each wrist camera saw when the gripper closed.
+Keep the same arm and switch workspaces. In Control you can turn the wrist, swing the elbow or drive individual joints. In Studio you can scrub back to the instant the gripper closed and see what the wrist camera saw.
 
-WebGL 2 is required. A mouse or touchscreen is enough. The webcam is optional.
+Requires WebGL 2. A mouse or touchscreen is enough. The webcam is optional.
 
-## Four ways to spend a minute
+## Eight ways to spend a minute
 
 | Challenge | First move |
 | --- | --- |
-| [Cosmic Claw](https://wu-make.github.io/webhand-teleop/?scene=claw-arcade&lang=en) | Tap a capsule, then the pink tray. Wait for the object to settle. Quick consecutive deliveries earn a combo. |
-| [Stack Attack](https://wu-make.github.io/webhand-teleop/?scene=tower&lang=en) | Drop a block on the mint pad. Aim the next one at the top face of the first. A stable three-storey stack scores 600. |
-| [Color Rush](https://wu-make.github.io/webhand-teleop/?scene=sort&lang=en) | Match boxes to the pink tray and cylinders to the mint tray before they loop around. |
-| [Air Relay](https://wu-make.github.io/webhand-teleop/?scene=relay&lang=en) | Lift a baton on the left and move to the gold ring. Wait for the second arm to take it before dropping it on the right. |
+| [Cosmic Claw](https://wu-make.github.io/webhand-teleop/?lang=en&scene=claw-arcade) | The star pays 300. A capsule pays 100. Drop both in the pink tray. |
+| [Stack Attack](https://wu-make.github.io/webhand-teleop/?lang=en&scene=tower) | Seat the first cube on the mint pad. Three stable layers are worth 600. |
+| [Color Rush](https://wu-make.github.io/webhand-teleop/?lang=en&scene=sort) | Match each moving parcel to a tray. A wrong delivery costs 25. |
+| [Air Relay](https://wu-make.github.io/webhand-teleop/?lang=en&scene=relay) | Take a baton across the hoop. Wait for the handoff before releasing. |
+| [Pinpoint](https://wu-make.github.io/webhand-teleop/?lang=en&scene=precision) | The colour gets you into the right target. The centre gets you bonus points. |
+| [Orbit Diner](https://wu-make.github.io/webhand-teleop/?lang=en&scene=chef) | Serve tomato, carrot and pepper in that order. Pick up early deliveries again. |
+| [Gravity Lab](https://wu-make.github.io/webhand-teleop/?lang=en&scene=gravity) | Intercept five small planets as they orbit the left side of the table. |
+| [Factory Rush](https://wu-make.github.io/webhand-teleop/?lang=en&scene=factory) | Pick moving cargo with the left arm. Deliver it to a matching dock with the right. |
 
-Try a move in practice, then press **Start run**. Share sends a link with the scene, seed, arm configuration and score to beat. Your personal best and its ghost trail stay in this browser. A daily seed fixes the starting layout, not the exact outcome of a physics simulation.
+Try a move in practice, then press **Start run**. Chain deliveries within 6.5 seconds. Clear the table to finish early. **Download flight card** saves a trace of your run with a QR code for a friend. Links carry the layout seed, scene, joint count, input, physics, speed and score to beat. A camera challenge still requires an explicit webcam click. Personal records and ghost trails stay in your browser. A seed fixes the starting layout. Physics can vary with timing.
 
 ## Drive it yourself
 
-Open [Control](https://wu-make.github.io/webhand-teleop/?mode=control&scene=kitchen-vla&lang=en). Choose **Mouse** to steer in X/Y, scroll or use the Z slider to change depth, and hold Space to grip. This differs from the two-tap arcade controls.
+[![Seven-axis office arm and control panel](docs/control-en.jpg)](https://wu-make.github.io/webhand-teleop/?lang=en&mode=control&scene=office-vla&dof=7)
 
-With **Start Camera**, move a hand left, right, up, down, near and far during the 10-second fit. Finish with an open hand and a pinch. Press **R** at a comfortable centre. Hold **Shift** to reposition your hand without dragging the arm with it. For single-arm tabletop tasks, the two-hand option assigns depth and roll to the left hand. Pinch with that hand for fine X/Y adjustments.
+- **Mouse** — Steer across and up, scroll for depth and hold Space to grip. Arcade uses two taps instead.
+- **Webcam** — Run the ten-second fit with one hand at a time. Move across, up, closer and farther away, then open and pinch. Press R to recenter. Hold Shift to reposition your hand.
+- **Fine control** — Lock depth or enable two-hand control on a single arm. Steer with the right hand. Use the left for depth and roll, and pinch it to move at quarter scale. Optional open-palm hold engages after 350 ms. Close your left palm with both hands in view to resume.
+- **Seven axes** — Keep the tip in place and try tilt, roll and elbow swivel. Strict grasp requires closing after alignment. Manual and strict modes check table and selected link clearances.
 
-Try [seven-axis elbow control](https://wu-make.github.io/webhand-teleop/?scene=office-vla&dof=7&mode=control&lang=en), [the dexterous hand](https://wu-make.github.io/webhand-teleop/?scene=dexterous-hand&mode=control), [a factory bench](https://wu-make.github.io/webhand-teleop/?scene=factory-vla&mode=control), [air writing](https://wu-make.github.io/webhand-teleop/?scene=digit-studio&digit=8), [the piano](https://wu-make.github.io/webhand-teleop/?scene=piano-stage) or [the dance stage](https://wu-make.github.io/webhand-teleop/?scene=gesture-dance). The four arcade scenes also open in Control and Studio.
+Try the [dexterous hand](https://wu-make.github.io/webhand-teleop/?lang=en&scene=dexterous-hand), [cooperative lift](https://wu-make.github.io/webhand-teleop/?lang=en&mode=control&scene=bimanual-coop), [air writing](https://wu-make.github.io/webhand-teleop/?lang=en&scene=digit-studio&digit=8), [piano](https://wu-make.github.io/webhand-teleop/?lang=en&scene=piano-stage) or [dance stage](https://wu-make.github.io/webhand-teleop/?lang=en&scene=gesture-dance).
 
-**Simulation limits.** Monocular depth is inferred from apparent palm size. The arm geometry is educational. Rapier simulates free props with approximate colliders. Held props follow a grasp constraint. A successful lift here does not establish force closure, collision clearance or transfer to real hardware.
+Monocular depth comes from projected palm size. Rapier uses approximate free-body colliders and held props follow a grasp constraint. This teaching model cannot establish physical grip forces or collision clearance on hardware.
 
 ## Datasets
 
-[![Studio with two seven-axis arms, recording controls and camera options](docs/studio-en.jpg)](https://wu-make.github.io/webhand-teleop/?mode=research&scene=bimanual-coop&dof=7&lang=en)
+[![Dual seven-axis arms lifting a bar with recording controls on the right](docs/studio-en.jpg)](https://wu-make.github.io/webhand-teleop/?lang=en&mode=research&scene=bimanual-coop&dof=7)
 
-1. Open [Studio](https://wu-make.github.io/webhand-teleop/?mode=research&scene=bimanual-coop&dof=7&lang=en). Pick an input and a task. Auto Demo produces scripted examples. The bundle records the input mode.
-2. Start with 30 Hz state and 15 Hz RGB. **Record Episode**, stop, then replay. Check the actual rate and missing-image count. If frames are missing, lower the image resolution or rate.
-3. Save a **WebHand V5 ZIP**. It contains the images, per-step JSON Lines, NumPy arrays and metadata. NPZ, CSV and JSONL alone do not include image bytes. Mixed schemas produce an outer ZIP of independent bundles. Extract it first.
+1. Choose a scene and input in Studio. Auto Demo is a scripted source labelled demo in the recording.
+2. Start at 30 Hz state and 15 Hz RGB. Stop, press **QC** and scrub through tracking error, reward and camera views. Press ▶ for 3D replay.
+3. Download **WebHand V6 ZIP**. Standalone NPZ, CSV and JSONL exports omit image bytes. Unzip the outer archive first for mixed batches.
+4. For longer runs, select a local folder in a browser with directory access and enable segmentation. Completed files survive a reload. Pending saves and the memory queue can be lost.
 
-For longer runs, choose a writable folder in a supporting browser and enable segmented saves. Completed ZIP files survive a reload. A pending segment and unsaved in-memory recordings can be lost. Use **Pause** to end a segment cleanly. Resuming opens another one.
+Webcam recordings include tracking state and confidence. Raw hand landmarks are opt-in. Simulation advances at 100 Hz. Vision and simulated images have separate clocks. Read the [recording contract](docs/datasets.md) before training.
 
-### From a recording to a training example
+### Convert a run
 
-Use Python 3.11 in a separate environment. Replace `demo.zip` with a recording and choose unused output paths.
+Use a separate Python 3.11 environment. Replace demo.zip with a recording and choose unused output paths.
 
 ```bash
 python -m pip install -r scripts/requirements-v5.txt
-python scripts/dataset_v5.py check demo.zip
-python scripts/dataset_v5.py lerobot demo.zip --out local-dataset
-python scripts/dataset_v5.py hdf5 demo.zip --out demo.h5
-python scripts/dataset_v5.py zarr demo.zip --out demo.zarr
-python scripts/dataset_v5.py train demo.zip --out policy.pt
+python scripts/dataset_v6.py check demo.zip
+python scripts/dataset_v6.py lerobot demo.zip --out local-dataset
+python scripts/dataset_v6.py hdf5 demo.zip --out demo.h5
+python scripts/dataset_v6.py zarr demo.zip --out demo.zarr
+python scripts/dataset_v6.py train demo.zip --out policy.pt
 ```
 
-The LeRobot command writes a v3 dataset through the official library and reopens it locally. The tiny behaviour-cloning example predicts the next command from the current state. It reports training loss only. It does not train a vision-language policy or evaluate a rollout.
-
-[Recording conventions, camera calibration, missing frames and verification](docs/datasets.md)
+[Additional exports](docs/datasets.md#additional-exports) include low-dimensional robomimic HDF5, RLDS TFRecords and ROS 2 MCAP. The training example predicts the next command from the current state. It checks the pipeline. See [measurements and limits](docs/verification.md).
 
 ## Run locally
 

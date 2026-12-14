@@ -3,7 +3,17 @@ import { seeded } from './arena';
 import type { SceneId } from '../types';
 
 export function buildCabinet(group: T.Group, level: SceneId) {
-  const rand = seeded('webhand-5');
+  const rand = seeded('webhand-6' + level);
+  const themes: Partial<Record<SceneId, [string, string, string, string]>> = {
+    chef: ['ORBIT', 'DINER', '#812655', '#ff9d70'],
+    factory: ['FACTORY', 'RUSH', '#0c586d', '#0bd497'],
+    precision: ['PIN', 'POINT', '#263e93', '#62bdeb'],
+    gravity: ['GRAVITY', 'LAB', '#682990', '#fa78ca'],
+    relay: ['AIR', 'RELAY', '#123659', '#6bbdda'],
+    sort: ['COLOR', 'RUSH', '#432484', '#fb499d'],
+    tower: ['STACK', 'ATTACK', '#2f3666', '#7c6bfb'],
+  };
+  const theme = themes[level] ?? ['COSMIC', 'CLAW', '#392276', '#c071fc'];
   const surface = (paint: (c: CanvasRenderingContext2D) => void) => {
     const el = document.createElement('canvas');
     el.width = 1536;
@@ -17,8 +27,8 @@ export function buildCabinet(group: T.Group, level: SceneId) {
   const backdrop = surface((c) => {
     const g = c.createLinearGradient(0, 0, 0, 1024);
     g.addColorStop(0, '#0e1134');
-    g.addColorStop(0.48, '#322278');
-    g.addColorStop(1, '#9863ca');
+    g.addColorStop(0.48, theme[2]);
+    g.addColorStop(1, theme[3]);
     c.fillStyle = g;
     c.fillRect(0, 0, 1536, 1024);
     for (let i = 0; i < 265; i++) {
@@ -60,14 +70,8 @@ export function buildCabinet(group: T.Group, level: SceneId) {
     c.rotate(-0.12);
     c.textAlign = 'center';
     c.font = 'italic 900 94px Arial';
-    const pair =
-      level === 'relay'
-        ? ['AIR', 'RELAY']
-        : level === 'tower'
-          ? ['STACK', 'ATTACK']
-          : level === 'sort'
-            ? ['COLOR', 'RUSH']
-            : ['COSMIC', 'CLAW'];
+    const pair = theme;
+    c.font = 'italic 900 ' + (theme[0].length > 6 ? 74 : 93) + 'px Arial';
     for (let i = 0; i < 2; i++) {
       c.fillStyle = '#331b60';
       c.fillText(pair[i], 0, 90 * i + 9);
@@ -83,6 +87,18 @@ export function buildCabinet(group: T.Group, level: SceneId) {
       c.lineTo(1536, 1024);
       c.fill();
     }
+    c.strokeStyle = theme[3];
+    c.lineWidth = 3;
+    for (let i = 0; i < 6; i++) {
+      c.beginPath();
+      c.moveTo(120 + i * 23, 724);
+      c.lineTo(134 + i * 23, 703);
+      c.stroke();
+    }
+    c.textAlign = 'right';
+    c.fillStyle = '#fbf5ff';
+    c.font = 'bold 22px monospace';
+    c.fillText('WH  /  06     ✦', 1430, 725);
     c.strokeStyle = '#b7a1ff';
     c.lineWidth = 8;
     c.strokeRect(6, 6, 1524, 1012);
@@ -133,7 +149,10 @@ export function buildCabinet(group: T.Group, level: SceneId) {
   const base = new T.Mesh(new T.BoxGeometry(1.57, 0.09, 1.12), metal);
   base.position.set(0, -0.046, 0.11);
   group.add(base);
-  const edge = new T.Mesh(new T.BoxGeometry(1.54, 0.016, 0.016), new T.MeshBasicMaterial({ color: 0x45ecd7 }));
+  const edge = new T.Mesh(
+    new T.BoxGeometry(1.54, 0.016, 0.016),
+    new T.MeshBasicMaterial({ color: 0x45ecd7 }),
+  );
   edge.position.set(0, -0.042, 0.674);
   group.add(edge);
   for (const x of [-0.774, 0.774]) {

@@ -11,11 +11,12 @@ from PIL import Image
 
 def episodes(files):
     signature = None
+    sessions = {}
     for path in files:
         with zipfile.ZipFile(path) as z:
             info = json.loads(z.read("meta/info.json"))
-            if info["codebase_version"] != "webhand-5":
-                raise ValueError("Use a V5 WebHand ZIP")
+            if info["codebase_version"] not in ("webhand-5", "webhand-6"):
+                raise ValueError("Use a V5 or V6 WebHand ZIP")
             key = json.dumps([info["features"], info["fps"], info["robot_type"]], sort_keys=True)
             if signature is not None and signature != key:
                 raise ValueError("Export different schemas separately")
@@ -40,11 +41,60 @@ def episodes(files):
                                            arrays["action_delta"][1:].reshape(len(rows)-1, -1, 7)[:, :, :3],
                                            atol=2e-6)
                 cams = m["metadata"]["cameraNames"]
+                v6 = info["codebase_version"] == "webhand-6"
+                if v6:
+                    if not np.all(np.diff(arrays["sample_id"]) == 1):
+                        raise ValueError("Sample ID discontinuity")
+                    np.testing.assert_allclose(np.diff(arrays["session_time_ms"]), np.diff(ts), atol=.002)
+                    np.testing.assert_allclose(np.diff(ts), [r["dt_ms"] for r in rows[1:]], atol=.002)
+                    if np.diff(ts).max() > 1000/info["fps"] + 10.01:
+                        raise ValueError("Simulation time gap")
+                    if rows[-1]["task_success"] != m["metadata"]["taskSuccess"]:
+                        raise ValueError("Inconsistent final label")
+                    env = m["metadata"].get("environment", {})
+                    key_segment = (env.get("session"), env.get("segment", 0))
+                    before = sessions.get((key_segment[0], key_segment[1]-1))
+                    if before and before[0] == "segment":
+                        if rows[0]["sample_id"] != before[1]+1 or abs(rows[0]["session_time_ms"]-before[2]-rows[0]["dt_ms"]) > .002:
+                            raise ValueError("Broken segment boundary")
+                        np.testing.assert_allclose(arrays["ee_poses"][0,:,:3] - before[3],
+                                                   arrays["action_delta"][0].reshape(-1,7)[:,:3], atol=2e-6)
+                    if key_segment[0]:
+                        sessions[key_segment] = (m["metadata"].get("reason"), rows[-1]["sample_id"],
+                                                 rows[-1]["session_time_ms"], arrays["ee_poses"][-1,:,:3].copy())
                 missing = 0
+                seen = {}
+                invalid_tracking = 0
                 for i, row in enumerate(rows):
                     if row["step_index"] != i or row["timestamp_ms"] != ts[i]:
                         raise ValueError(f"{name}: timestamp mismatch")
                     obs = row["observation"]
+                    if v6:
+                        if row["sample_id"] != arrays["sample_id"][i] or row["session_time_ms"] != arrays["session_time_ms"][i]:
+                            raise ValueError("JSON/NPZ sample mismatch")
+                        if row["task_success"] != bool(arrays["task_success"][i]) or abs(row["reward"] - arrays["rewards"][i])>1e-5:
+                            raise ValueError("Reward or success mismatch")
+                        if not 0 <= row["reward"] <= 1 or (row["reward"] == 1) != row["task_success"]:
+                            raise ValueError("Inconsistent task reward")
+                        if row["task_success"] and row["scene_id"] == "kitchen-vla":
+                            carrot = next(o for o in obs["objects"] if o["id"] == "carrot_01")
+                            if not (carrot["inTargetZone"] and carrot["lifted"] and obs["articulated"]["buttonPressed"]):
+                                raise ValueError("Incorrect kitchen label")
+                        if row["task_success"] and row["scene_id"] == "bimanual-coop":
+                            bar = next(o for o in obs["objects"] if o["id"] == "coop_bar")
+                            if len(set(bar["graspedBy"])) != 2 or bar["position"]["y"] < .11999:
+                                raise ValueError("Incorrect lift label")
+                        if row.get("input_time_ms", -np.inf) > row.get("available_ms",ts[i]) or row.get("available_ms",-np.inf)>ts[i]:
+                            raise ValueError("Non-causal input time")
+                        if row["control_mode"] == "webcam":
+                            hands = obs.get("hand_tracking", {})
+                            valid = [s for s,h in hands.items() if h.get("observed")]
+                            invalid_tracking += int(len(valid)<len(obs["arms"]))
+                            for side in ("left", "right"):
+                                if side not in valid and row["recognized_digits"][side] is not None:
+                                    raise ValueError("Stale gesture label")
+                                if side in valid and env.get("landmarks") and len(hands[side]["landmarks"]) != 21:
+                                    raise ValueError("Invalid landmark count")
                     for cam in cams:
                         ref = obs["image_refs"].get(cam)
                         if not ref:
@@ -52,7 +102,12 @@ def episodes(files):
                             continue
                         if obs["image_times_ms"][cam] > ts[i] or ref not in z.NameToInfo:
                             raise ValueError("Invalid image reference")
+                        if ts[i] != obs["image_times_ms"][cam] and seen.get(ref) != obs["image_times_ms"][cam]:
+                            raise ValueError("Stale or unmatched image timestamp")
+                        if len(obs["camera_poses"].get(cam,[])) != 20 or not np.all(np.isfinite(obs["camera_poses"][cam])):
+                            raise ValueError("Invalid camera calibration")
                         if ts[i] == obs["image_times_ms"][cam]:
+                            seen[ref] = ts[i]
                             if cam == 'depth_mm':
                                 if z.getinfo(ref).file_size != 2*m['metadata']['imageWidth']*m['metadata']['imageHeight']:
                                     raise ValueError('Invalid depth size')
@@ -61,6 +116,10 @@ def episodes(files):
                                 if im.size != (m["metadata"]["imageWidth"], m["metadata"]["imageHeight"]):
                                     raise ValueError("Unexpected resolution")
                                 im.verify()
+                if invalid_tracking:
+                    print("Warning:", invalid_tracking, "frames with incomplete hand tracking")
+                    if invalid_tracking == len(rows):
+                        raise ValueError("No usable hand observations")
                 print(path.name, m["episode_id"], len(rows), "steps,", len(cams), "streams,",
                       missing, "missing references, max interval", round(np.diff(ts).max(), 2), "ms")
                 yield z, info, m, rows, arrays, missing
@@ -89,6 +148,8 @@ def convert(args):
     try:
         for index, (z, info, m, rows, a, missing) in enumerate(episodes(args.files)):
             if args.format == "check":
+                if missing and not args.state_only:
+                    raise ValueError("Missing camera frames. Inspect the run or request --state-only.")
                 continue
             cams = [] if args.state_only else m["metadata"]["cameraNames"]
             if missing and cams:
@@ -98,6 +159,11 @@ def convert(args):
                 group.attrs["metadata"] = json.dumps(m, ensure_ascii=False)
                 for k, arr in a.items():
                     group.create_dataset(k, data=arr)
+                # Include exact per-step labels, landmark observations and controller timing.
+                records = [json.dumps(r, separators=(",", ":")).encode("utf8") for r in rows]
+                packed = np.frombuffer(b"".join(records), dtype=np.uint8)
+                group.create_dataset("step_json", data=packed)
+                group.create_dataset("step_offsets", data=np.cumsum([0]+[len(r) for r in records], dtype=np.int64))
                 for cam in cams:
                     arr = group.create_dataset("images/" + cam, shape=(len(rows), *image(z, rows[0], cam).shape),
                                                dtype="<u2" if cam=="depth_mm" else "u1", chunks=(1, *image(z, rows[0], cam).shape))

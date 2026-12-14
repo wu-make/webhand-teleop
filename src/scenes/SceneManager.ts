@@ -206,6 +206,15 @@ export class SceneManager {
   public profile: Profile = 'balanced';
   public assist = false;
   public twoHands = false;
+  public depthLock = false;
+  private fixedDepth?: number;
+  private depthOffset = 0;
+  private served = 0;
+  private lastTicket = new Set<string>();
+  private primary?: HandSide;
+  private duoActive = false;
+  private lastDuo?: Vec3;
+  private frozen = new Set<string>();
   public surface = false;
   public randomSeed = '';
   private graspUntil = 0;
@@ -239,6 +248,7 @@ export class SceneManager {
     )
       return;
     this.actionPoint.copy(this.pointer);
+    this.arena.attempts += 1;
     this.holding = this.objects.objects.some((o) => !!o.graspedBy);
     this.graspUntil = this.simTime + 0.68;
   }
@@ -290,7 +300,9 @@ export class SceneManager {
     left.setTargetPose(l, this.resolveGraspPitch(left, l), 0, 0);
     right.setTargetPose(r, this.resolveGraspPitch(right, r), 0, 0);
     left.setGripperCommand(grip && !toRight ? 0.96 : 0.04);
-    right.setGripperCommand((passing && this.relayUntil - this.simTime < 0.56) || (grip && toRight) ? 0.96 : 0.04);
+    right.setGripperCommand(
+      (passing && this.relayUntil - this.simTime < 0.56) || (grip && toRight) ? 0.96 : 0.04,
+    );
     if (!passing && this.relayUntil > 0) this.relayUntil = 0;
   }
 
@@ -308,6 +320,16 @@ export class SceneManager {
   public mouseArmMode: 'right' | 'left' | 'sync' = 'right';
   private mousePos: Vec3 = { x: 0.0, y: 0.28, z: 0.24 };
   private mouseGrasp = false;
+  private mouseEvents: { time: number; p: Vec3; grip: boolean }[] = [];
+  private mouseApplied = { p: { ...this.mousePos }, grip: false };
+  private stampMouse() {
+    this.mouseEvents.push({ time: performance.now(), p: { ...this.mousePos }, grip: this.mouseGrasp });
+    if (this.mouseEvents.length > 512) this.mouseEvents.shift();
+  }
+  validTracking(hands: Record<HandSide, HandPoseState>) {
+    if (this.arms.length > 1) return !!hands.left.observed && !!hands.right.observed;
+    return !!this.getPrimaryHand(hands)?.observed;
+  }
 
   public rig = new CaptureRig();
 
@@ -766,6 +788,12 @@ export class SceneManager {
   }
 
   public clearBias() {
+    this.depthOffset = 0;
+    this.primary = undefined;
+    this.duoActive = false;
+    this.lastDuo = undefined;
+    this.fixedDepth = undefined;
+    this.frozen.clear();
     this.precisionAnchor = undefined;
     this.mouseBias.set(0, 0, 0);
     this.offset.left.set(0, 0, 0);
@@ -808,7 +836,9 @@ export class SceneManager {
     this.randomSeed = seed;
     const rand = seeded(seed);
     this.objects.randomizeLayout(0.055, rand);
-    this.objects.objects.forEach((o) => (o.onBelt = this.currentSceneId === 'sort'));
+    this.objects.objects.forEach(
+      (o) => (o.onBelt = ['sort', 'gravity', 'factory'].includes(this.currentSceneId)),
+    );
     this.kitchenUnit?.reset();
     this.kitchenUnit?.setDrawerOpen(rand() < 0.35 ? 0.5 : 0);
     // Subtle lighting randomization for visual policy generalization
@@ -833,13 +863,17 @@ export class SceneManager {
     this.clearBias();
     this.clutchActive = false;
     this.objects.stacking = id === 'tower';
-    this.objects.relay = id === 'relay';
+    this.objects.relay = id === 'relay' || id === 'factory';
     this.simTime = 0;
     this.arena.reset();
+    this.served = 0;
+    this.lastTicket.clear();
     this.graspUntil = 0;
     this.relayUntil = 0;
     this.holding = false;
-    this.objects.objects.forEach((o) => (o.onBelt = this.currentSceneId === 'sort'));
+    this.objects.objects.forEach(
+      (o) => (o.onBelt = ['sort', 'gravity', 'factory'].includes(this.currentSceneId)),
+    );
 
     this.buildEnvironmentForScene(this.game ? 'claw-arcade' : id);
     disposeObject3D(this.sceneGroup);
@@ -860,14 +894,18 @@ export class SceneManager {
     this.digitBoard = null;
     this.digitCurrentRibbon = null;
 
-    if (id === 'relay' || id === 'tower' || id === 'sort') {
-      for (const name of (id === 'relay' ? ['left', 'right'] : ['main']) as ('left' | 'right' | 'main')[]) {
+    if (this.game && id !== 'claw-arcade') {
+      for (const name of (this.objects.relay ? ['left', 'right'] : ['main']) as (
+        'left' | 'right' | 'main'
+      )[]) {
         const arm = new RobotArm({
           id: name,
           dof: this.armDof,
           endEffector: 'gripper',
           accentColor: name === 'right' ? 0xff537c : 0x44e8cf,
-          config: { basePosition: { x: name === 'main' ? 0 : name === 'left' ? -0.38 : 0.38, y: 0, z: -0.26 } },
+          config: {
+            basePosition: { x: name === 'main' ? 0 : name === 'left' ? -0.38 : 0.38, y: 0, z: -0.26 },
+          },
         });
         this.arms.push(arm);
         this.sceneGroup.add(arm.root);
@@ -1298,10 +1336,14 @@ export class SceneManager {
     this.kitchenUnit?.reset();
     this.clearTrails();
     this.arena.reset();
+    this.served = 0;
+    this.lastTicket.clear();
     this.graspUntil = 0;
     this.relayUntil = 0;
     this.holding = false;
-    this.objects.objects.forEach((o) => (o.onBelt = this.currentSceneId === 'sort'));
+    this.objects.objects.forEach(
+      (o) => (o.onBelt = ['sort', 'gravity', 'factory'].includes(this.currentSceneId)),
+    );
     if (this.currentSceneId === 'digit-studio') {
       this.triggerDigit(this.activeDigit, true);
     }
@@ -1378,10 +1420,12 @@ export class SceneManager {
     if (wheelDelta !== undefined) {
       this.mousePos.z = clamp(this.mousePos.z + wheelDelta * 0.00055, -0.08, 0.58);
     }
+    this.stampMouse();
   }
 
   public setMouseDepthZ(z: number): void {
     this.mousePos.z = clamp(z, -0.08, 0.58);
+    this.stampMouse();
   }
 
   public getMouseDepthZ(): number {
@@ -1390,6 +1434,7 @@ export class SceneManager {
 
   public setMouseGrasp(active: boolean): void {
     this.mouseGrasp = active;
+    this.stampMouse();
   }
 
   public setCameraPreset(preset: CameraPreset): void {
@@ -1410,9 +1455,11 @@ export class SceneManager {
   }
 
   private getPrimaryHand(hands: Record<HandSide, HandPoseState>): HandPoseState | null {
-    if (hands.right.detected) return hands.right;
-    if (hands.left.detected) return hands.left;
-    return null;
+    if (this.twoHands && this.arms.length === 1) this.primary = 'right';
+    else if (!this.primary || (!hands.left.detected && !hands.right.detected))
+      this.primary = hands.right.detected ? 'right' : hands.left.detected ? 'left' : undefined;
+    const h = this.primary && hands[this.primary];
+    return h?.detected ? h : null;
   }
 
   /**
@@ -1427,7 +1474,12 @@ export class SceneManager {
       const obj = this.objects.objects.find((o) => o.id === oData.id);
       if (obj) {
         obj.mesh.position.set(oData.position.x, oData.position.y, oData.position.z);
-        obj.mesh.quaternion.set(oData.quaternion.x, oData.quaternion.y, oData.quaternion.z, oData.quaternion.w);
+        obj.mesh.quaternion.set(
+          oData.quaternion.x,
+          oData.quaternion.y,
+          oData.quaternion.z,
+          oData.quaternion.w,
+        );
       }
     }
     if (frame.articulated && this.kitchenUnit) {
@@ -1453,6 +1505,7 @@ export class SceneManager {
     let reportedDigit: number | null = this.currentSceneId === 'digit-studio' ? this.activeDigit : null;
 
     this.previousHands = { ...hands };
+    if (this.assist && this.game) this.arena.tick(now);
     const inputs = { ...hands };
     for (const k of ['left', 'right'] as const) {
       const h = hands[k],
@@ -1461,10 +1514,13 @@ export class SceneManager {
       inputs[k] = { ...h, targetPos: { x: p.x + b.x, y: p.y + b.y, z: p.z + b.z } };
     }
     if (this.twoHands && inputs.left.detected && inputs.right.detected && this.arms.length === 1) {
-      inputs.right.targetPos.z = clamp((inputs.left.targetPos.y - 0.28) * 1.22 + 0.16, -0.12, 0.46);
+      const z = (inputs.left.targetPos.y - 0.28) * 1.22 + 0.16;
+      if (!this.duoActive && this.lastDuo) this.depthOffset = this.lastDuo.z - z;
+      this.duoActive = true;
+      inputs.right.targetPos.z = clamp(z + this.depthOffset, -0.12, 0.46);
       inputs.right.targetEuler = { ...inputs.right.targetEuler, z: inputs.left.targetEuler.z };
       const p = inputs.right.targetPos;
-      if (inputs.left.pinchAmount > 0.65) {
+      if (inputs.left.pinchAmount > (this.precisionAnchor?.hand ? 0.48 : 0.65)) {
         this.precisionAnchor ??= { hand: { ...p }, robot: { ...p } };
         const anchor = this.precisionAnchor;
         for (const k of ['x', 'y', 'z'] as const) p[k] = anchor.robot[k] + (p[k] - anchor.hand[k]) * 0.25;
@@ -1475,20 +1531,65 @@ export class SceneManager {
           this.offset.right[k] += shift;
           p[k] += shift;
         }
+        const shift = (a.hand.z - p.z) * 0.75;
+        this.depthOffset += shift;
+        p.z += shift;
         this.precisionAnchor = undefined;
       }
-    } else this.precisionAnchor = undefined;
+      this.lastDuo = { ...p };
+    } else {
+      if (this.twoHands && this.duoActive && this.lastDuo) {
+        // Rebase all axes before the auxiliary hand leaves the frame.
+        for (const k of ['x', 'y', 'z'] as const) {
+          this.offset.right[k] += this.lastDuo[k] - inputs.right.targetPos[k];
+          inputs.right.targetPos[k] = this.lastDuo[k];
+        }
+      }
+      this.duoActive = false;
+      if (this.twoHands && inputs.right.detected) this.lastDuo = { ...inputs.right.targetPos };
+      this.precisionAnchor = undefined;
+    }
+    if (this.depthLock && this.arms.length === 1) {
+      const h = inputs[this.primary ?? (inputs.right.detected ? 'right' : 'left')];
+      if (h.detected) {
+        this.fixedDepth ??= h.targetPos.z;
+        h.targetPos.z = this.fixedDepth;
+      }
+    } else this.fixedDepth = undefined;
     hands = inputs;
+    const liveMouse = this.mousePos,
+      liveGrip = this.mouseGrasp;
+    if (mode === 'mouse' && !this.assist) {
+      while (this.mouseEvents.length && this.mouseEvents[0].time <= now)
+        this.mouseApplied = this.mouseEvents.shift()!;
+      this.mousePos = this.mouseApplied.p;
+      this.mouseGrasp = this.mouseApplied.grip;
+    }
     const mouse = this.mousePos;
     this.mousePos = {
       x: mouse.x + this.mouseBias.x,
       y: mouse.y + this.mouseBias.y,
       z: mouse.z + this.mouseBias.z,
     };
-    if (this.currentSceneId === 'sort' && this.arena.phase !== 'finished' && this.arena.phase !== 'countdown') {
+    if (
+      ['sort', 'gravity', 'factory'].includes(this.currentSceneId) &&
+      this.arena.phase !== 'finished' &&
+      this.arena.phase !== 'countdown'
+    ) {
       for (const o of this.objects.objects)
         if (o.onBelt) {
-          o.mesh.position.z += 0.046 * safeDt;
+          if (this.currentSceneId === 'gravity') {
+            const phi =
+              (Number(o.id.slice(6)) * 2 * Math.PI) / 5 +
+              (this.arena.phase === 'playing' ? (now - this.arena.start) / 1000 : this.simTime) * 0.51;
+            o.mesh.position.set(
+              -0.21 + Math.cos(phi) * 0.182,
+              0.049 + 0.014 * Math.sin(2 * phi),
+              0.25 + 0.19 * Math.sin(phi),
+            );
+            continue;
+          }
+          o.mesh.position.z += (0.046 + Math.min(0.04, 0.005 * this.arena.count)) * safeDt;
           if (o.mesh.position.z > 0.54) o.mesh.position.z = -0.028;
         }
     }
@@ -1503,12 +1604,12 @@ export class SceneManager {
         this.currentSceneId === 'kitchen-vla' ||
         this.currentSceneId === 'office-vla' ||
         this.currentSceneId === 'factory-vla' ||
-        (this.game && this.currentSceneId !== 'relay')
+        (this.game && !this.objects.relay)
       ) {
         this.updateTabletopVlaScene(mode, hands);
       } else if (this.currentSceneId === 'dexterous-hand') {
         this.updateDexterousScene(mode, hands);
-      } else if (this.currentSceneId === 'bimanual-coop' || this.currentSceneId === 'relay') {
+      } else if (this.currentSceneId === 'bimanual-coop' || this.objects.relay) {
         this.updateBimanualScene(mode, hands);
       } else if (this.currentSceneId === 'piano-stage') {
         this.updatePianoScene(mode, hands);
@@ -1519,13 +1620,36 @@ export class SceneManager {
       }
     }
 
-    this.mousePos = mouse;
+    this.mousePos = liveMouse;
+    this.mouseGrasp = liveGrip;
     for (const arm of this.arms) {
       arm.profile = this.profile;
+      arm.guarded = this.objects.strict;
+      if (mode === 'webcam') {
+        const h = arm.id === 'main' ? this.getPrimaryHand(hands) : hands[arm.id];
+        const gestureDriven = this.currentSceneId !== 'digit-studio' && !arm.manual;
+        if (gestureDriven && (!h?.detected || h.observed === false)) {
+          if (!this.frozen?.has(arm.id)) {
+            arm.hold();
+            this.frozen?.add(arm.id);
+          }
+          continue;
+        }
+        this.frozen?.delete(arm.id);
+      }
       if (!this.clutchActive || mode === 'demo') arm.update(safeDt);
     }
 
     const objEvents = this.objects.update(this.arms, safeDt);
+    if (this.currentSceneId === 'chef') {
+      for (const o of this.objects.objects) {
+        if (!o.inTargetZone) this.lastTicket.delete(o.id);
+        else if (!this.lastTicket.has(o.id)) {
+          if (o.lifted && o.id === 'dish' + this.served) this.served++;
+          this.lastTicket.add(o.id);
+        }
+      }
+    }
     const kitchenEvents = this.kitchenUnit?.update(this.arms, safeDt);
     if (this.pianoUnit) {
       playedNote = this.pianoUnit.update(this.arms, safeDt);
@@ -1657,7 +1781,9 @@ export class SceneManager {
         tz = lerp(dropZ, 0.22, u);
         if (cycle > 8.25) {
           this.objects.resetObjects();
-          this.objects.objects.forEach((o) => (o.onBelt = this.currentSceneId === 'sort'));
+          this.objects.objects.forEach(
+            (o) => (o.onBelt = ['sort', 'gravity', 'factory'].includes(this.currentSceneId)),
+          );
         }
       }
 
@@ -1727,7 +1853,8 @@ export class SceneManager {
       const phase = (this.simTime % stepTime) / stepTime;
       const keyIdx = PIANO_MELODY[stepIdx];
       const kp = this.pianoUnit.getKeyWorldPosition(keyIdx);
-      const strikeY = phase < 0.45 ? lerp(0.26, 0.092, phase / 0.45) : lerp(0.092, 0.26, (phase - 0.45) / 0.55);
+      const strikeY =
+        phase < 0.45 ? lerp(0.26, 0.092, phase / 0.45) : lerp(0.092, 0.26, (phase - 0.45) / 0.55);
 
       if (keyIdx <= 3) {
         leftArm.setTargetPose({ x: kp.x, y: strikeY, z: kp.z }, Math.PI - 0.16, 0, 0);
@@ -2020,8 +2147,18 @@ export class SceneManager {
     const ry = 0.44 + Math.sin(t * 4.2 + Math.PI * 0.5) * 0.17;
     const rz = 0.22 + Math.cos(t * 2.1 + 0.4) * 0.14;
 
-    leftArm.setTargetPose({ x: lx, y: ly, z: lz }, Math.PI * 0.5 + Math.sin(t * 2.1) * 0.35, Math.sin(t * 3), 0);
-    rightArm.setTargetPose({ x: rx, y: ry, z: rz }, Math.PI * 0.5 - Math.sin(t * 2.1) * 0.35, -Math.sin(t * 3), 0);
+    leftArm.setTargetPose(
+      { x: lx, y: ly, z: lz },
+      Math.PI * 0.5 + Math.sin(t * 2.1) * 0.35,
+      Math.sin(t * 3),
+      0,
+    );
+    rightArm.setTargetPose(
+      { x: rx, y: ry, z: rz },
+      Math.PI * 0.5 - Math.sin(t * 2.1) * 0.35,
+      -Math.sin(t * 3),
+      0,
+    );
     leftArm.setPenGlow(true);
     rightArm.setPenGlow(true);
   }
@@ -2167,11 +2304,28 @@ export class SceneManager {
       'office-vla': placed('office_mug'),
       'factory-vla': placed('steel_gear'),
       'dexterous-hand': placed('dex_tomato'),
-      'bimanual-coop': all.some((o) => o.requiresBimanual && o.graspedBySecond && o.mesh.position.y > 0.12),
+      'bimanual-coop': all.some(
+        (o) =>
+          o.requiresBimanual && o.graspedBySecond && (o.coopTime ?? 0) >= 0.25 && o.mesh.position.y > 0.12,
+      ),
+      chef: this.served >= 3,
+      gravity: all.length > 0 && all.every((o) => o.lifted && placed(o.id)),
+      factory: all.length > 0 && all.every((o) => o.delivered && placed(o.id, o.label === 'pink' ? 0 : 1)),
+      precision:
+        all.length > 0 &&
+        all.every(
+          (o, i) =>
+            o.lifted &&
+            placed(o.id, i) &&
+            Math.hypot(
+              o.mesh.position.x - this.objects.zones[i].center.x,
+              o.mesh.position.z - this.objects.zones[i].center.z,
+            ) <= 0.058,
+        ),
       relay: all.some((o) => o.delivered && o.inTargetZone),
-      tower: all.some((o) => o.inTargetZone && o.mesh.position.y > 0.19),
+      tower: this.currentSceneId === 'tower' && this.objects.stableLayers() >= 3,
       sort: all.length > 0 && all.every((o) => placed(o.id, o.label === 'pink' ? 0 : 1)),
-      'claw-arcade': placed('golden_trophy'),
+      'claw-arcade': placed('golden_trophy') && !!all.find((o) => o.id === 'golden_trophy')?.lifted,
     };
     const result = tasks[this.currentSceneId];
     if (result !== undefined)
@@ -2179,9 +2333,19 @@ export class SceneManager {
     const base = this.objects.getTaskRewardAndSuccess();
     if (this.kitchenUnit) {
       const st = this.kitchenUnit.getState();
-      const bonus = (st.drawerOpen > 0.5 ? 0.25 : 0) + (st.buttonPressed ? 0.25 : 0);
-      const r = Number(Math.min(1, base.reward + bonus).toFixed(3));
-      return { reward: r, taskSuccess: placed('carrot_01') && st.buttonPressed };
+      const carrot = all.find((o) => o.id === 'carrot_01');
+      const ok = placed('carrot_01') && !!carrot?.lifted;
+      const done = ok && st.buttonPressed;
+      const z = this.objects.zones[0];
+      const above =
+        carrot &&
+        z &&
+        Math.abs(carrot.mesh.position.x - z.center.x) < z.halfSize.x &&
+        Math.abs(carrot.mesh.position.z - z.center.z) < z.halfSize.y;
+      return {
+        reward: done ? 1 : ok ? 0.75 : carrot?.graspedBy ? (carrot.lifted ? (above ? 0.5 : 0.3) : 0.15) : 0,
+        taskSuccess: done,
+      };
     }
     return base;
   }
@@ -2232,9 +2396,11 @@ export class SceneManager {
     if (this.arms[0]) cams.wrist = this.arms[0].wristCamera;
     if (this.arms[1]) cams.wrist_right = this.arms[1].wristCamera;
     // Exclude target guides and grip assistance from training views.
-    const guides = [...Object.values(this.reticles), ...Object.values(this.dropLines), this.lockHaloMesh].filter(
-      (v): v is NonNullable<typeof v> => !!v,
-    );
+    const guides = [
+      ...Object.values(this.reticles),
+      ...Object.values(this.dropLines),
+      this.lockHaloMesh,
+    ].filter((v): v is NonNullable<typeof v> => !!v);
     const visible = guides.map((o) => o.visible);
     try {
       guides.forEach((o) => (o.visible = false));

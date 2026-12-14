@@ -16,6 +16,34 @@ export const SCENES: SceneMeta[] = [
   ...(
     [
       [
+        'precision',
+        '精密对位',
+        'Pinpoint',
+        '将三根彩柱放进同色靶心，越靠中心分数越高。',
+        'Land each pin in its matching target. Aim for the bullseye.',
+      ],
+      [
+        'chef',
+        '星际厨房',
+        'Orbit Diner',
+        '按订单把食材依次送入白碗，顺序错了就重新拿起。',
+        'Serve the ingredients in ticket order. Pick up an early delivery to try again.',
+      ],
+      [
+        'gravity',
+        '引力实验室',
+        'Gravity Lab',
+        '捕捉漂浮的行星，轻放到青色回收区。',
+        'Catch the drifting planets and return them to the mint dock.',
+      ],
+      [
+        'factory',
+        '双臂工厂',
+        'Factory Rush',
+        '在光环处交接移动的货物，右臂按颜色分拣。',
+        'Pass moving cargo at the hoop. Use the right arm to match each dock.',
+      ],
+      [
         'tower',
         '方块高塔',
         'Stack attack',
@@ -153,8 +181,8 @@ export const SCENES: SceneMeta[] = [
     name: { zh: '隔空夹娃娃盲盒机', en: 'Claw Machine Arcade' },
     shortName: { zh: '夹娃娃机', en: 'Claw Arcade' },
     description: {
-      zh: '60 秒限时盲盒抓取挑战：用隔空手势将扭蛋（+100分）与金星奖杯（+300分）投入粉色出货口，实时计算动作平滑度 S/A/B 评级！',
-      en: '60s arcade challenge: teleoperate the claw to drop Gachapon capsules (+100) and the Golden Trophy (+300) into the chute with live S/A/B smoothness grading.',
+      zh: '60 秒限时盲盒抓取挑战：用隔空手势将扭蛋（+100分）与金星奖杯（+300分）投入粉色出货口，根据得分评定 S/A/B 等级！',
+      en: '60s arcade challenge: teleoperate the claw to drop Gachapon capsules (+100) and the Golden Trophy (+300) into the chute with score-based S/A/B grades.',
     },
     defaultInstruction: {
       zh: 'grasp the golden trophy and blind-box capsules and drop them into the prize chute',

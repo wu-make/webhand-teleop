@@ -1,4 +1,4 @@
-# WebHand Teleop V5
+# WebHand Teleop V6
 
 A browser robot arcade and teleoperation studio. Use a pointer or webcam and optional local hand tracking.
 
@@ -6,6 +6,6 @@ A browser robot arcade and teleoperation studio. Use a pointer or webcam and opt
 - Control: https://wu-make.github.io/webhand-teleop/?mode=control
 - Studio: https://wu-make.github.io/webhand-teleop/?mode=research
 - Source: https://github.com/wu-make/webhand-teleop
-- Dataset tools: https://github.com/wu-make/webhand-teleop/blob/main/scripts/dataset_v5.py
+- Dataset tools: https://github.com/wu-make/webhand-teleop/blob/main/scripts/dataset_v6.py
 
-Arcade has four timed tasks. Control and Studio share twelve scenes, five-, six- and seven-joint educational arms, dexterous hand and bimanual control. Dynamic props use approximate colliders and assisted grasps. Export local WebHand V5 ZIP, NumPy, JSON Lines or CSV. The Python converter produces LeRobot v3, HDF5 or Zarr from compatible bundles. The WebSocket example receives telemetry only.
+Arcade has eight timed tasks. Control and Studio share sixteen scenes, five-, six- and seven-joint educational arms, dexterous hand and bimanual control. Dynamic props use approximate colliders and assisted grasps. Export local WebHand V6 ZIP, NumPy, JSON Lines or CSV. The Python converter produces LeRobot v3, HDF5, Zarr, RLDS TFRecords, low-dimensional robomimic HDF5 and ROS 2 MCAP from compatible bundles. The WebSocket example receives telemetry only.
