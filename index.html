@@ -1,52 +1,77 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="zh-CN">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>WebHand-Teleop · 5/6/7-DOF 3D Robot Teleop, Dual-Cam VLA Studio & WebSocket Bridge</title>
+    <title>WebHand Teleop · Robot Arcade & Demonstration Studio</title>
     <meta
       name="description"
       content="Zero-install browser hand-gesture teleoperation for 5/6/7-DOF robotic arms, 16-DOF dexterous hands, Kitchen/Office/Factory VLA datasets, Claw Arcade, 3D Piano, and MuJoCo/ROS2 WebSocket streaming."
     />
-    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230b101b'/%3E%3Ccircle cx='32' cy='32' r='20' fill='none' stroke='%2338bdf8' stroke-width='4'/%3E%3Ccircle cx='32' cy='32' r='7' fill='%2310b981'/%3E%3C/svg%3E" />
-    <script type="module" crossorigin src="./assets/index-BbNtA7er.js"></script>
-    <link rel="modulepreload" crossorigin href="./assets/three-BCn5vkzx.js">
+    <link rel="icon" href="./grip.svg" />
+    <meta name="theme-color" content="#10121c" />
+    <meta property="og:title" content="WebHand Teleop · Grab a prize with your bare hands" />
+    <meta
+      property="og:description"
+      content="Play four robot games or record multi-camera demonstrations, right in your browser."
+    />
+    <meta property="og:image" content="https://wu-make.github.io/webhand-teleop/cover.jpg" />
+    <script type="module" crossorigin src="./assets/index-BHjdwtHR.js"></script>
+    <link rel="modulepreload" crossorigin href="./assets/three-Lnsu8clk.js">
     <link rel="modulepreload" crossorigin href="./assets/mediapipe-C9PGhVKs.js">
-    <link rel="stylesheet" crossorigin href="./assets/index-ErgJD5Gf.css">
+    <link rel="stylesheet" crossorigin href="./assets/index-CRdAFJtt.css">
   </head>
   <body>
     <div id="app">
       <!-- Top Bar -->
       <header class="topbar">
         <div class="brand">
-          <div class="brand-mark">
-            <span class="dot-cyan"></span>
-            <span class="dot-emerald"></span>
-          </div>
+          <img width="36" height="36" alt="" src="./grip.svg" />
           <div>
-            <h1 id="ui-title">WebHand-Teleop</h1>
+            <h1 id="ui-title">WebHand <em>Teleop</em> <small>V5</small></h1>
             <p id="ui-subtitle">5/6/7-DOF 3D 机械臂隔空遥操作 · VLA 双视角采数 · WebSocket 硬件桥接</p>
           </div>
         </div>
 
-        <nav class="scene-tabs" id="scene-tabs" aria-label="Scenes"></nav>
+        <nav class="spaces">
+          <button data-work="play" data-t="挑战厅|Arcade"></button>
+          <button data-work="control" data-t="遥操作|Control"></button>
+          <button data-work="research" data-t="采集工作室|Studio"></button>
+        </nav>
 
         <div class="topbar-actions">
           <button id="btn-quick-cam" class="btn btn-primary">
             <span class="status-dot" id="cam-dot"></span>
             <span id="ui-quick-cam-label">开启摄像头</span>
           </button>
+          <a class="repo" href="https://github.com/wu-make/webhand-teleop" target="_blank" rel="noopener"
+            >☆ GitHub</a
+          >
           <button id="btn-lang" class="btn btn-ghost" title="Switch Language">EN</button>
           <button id="btn-toggle-sidebar" class="btn btn-ghost" title="Toggle Inspector">☰</button>
         </div>
       </header>
 
-      <!-- Main Workspace -->
+      <nav class="scene-tabs" id="scene-tabs" aria-label="Scenes"></nav>
       <main class="workspace">
         <!-- 3D Viewport -->
         <section class="viewport-wrap">
           <div id="viewport" class="viewport"></div>
 
+          <div id="heads">
+            <strong id="board-score"></strong>
+            <div class="clock"><i id="timer-track"></i></div>
+            <strong id="board-time"></strong>
+          </div>
+          <div id="callout" aria-live="polite" hidden></div>
+          <div id="tally" hidden>
+            <span id="result-grade"></span>
+            <h2 id="result-line"></h2>
+            <p id="result-detail"></p>
+            <button class="cta" id="again" data-t="再玩一局|Play again"></button
+            ><button class="minor" id="share-result" data-t="挑战朋友|Challenge friends"></button>
+          </div>
+          <div id="touch-tip"></div>
           <!-- Top-left floating scene info, reward, arcade & hand badges -->
           <div class="hud-top-left">
             <div class="hud-card hud-scene-info">
@@ -82,7 +107,9 @@
               <button class="chip" data-cam="side" id="btn-cam-side">侧面</button>
             </div>
             <button class="chip chip-action active-chip" id="btn-toggle-pip">腕部视角</button>
-            <button class="chip chip-action" id="btn-perf-mode" title="Disable shadows for max FPS">极速画质</button>
+            <button class="chip chip-action" id="btn-perf-mode" title="Disable shadows for max FPS">
+              极速画质
+            </button>
             <button class="chip chip-action active-chip" id="btn-sfx-toggle">音效</button>
             <button class="chip chip-action" id="btn-randomize">域随机化</button>
             <button class="chip chip-action" id="btn-record-video">录屏</button>
@@ -91,7 +118,9 @@
 
           <!-- First-time quick-start onboarding pill -->
           <div class="onboarding-pill hidden" id="onboarding-pill">
-            <span id="onboarding-text">快速上手：1. 点右上角「开启摄像头」→ 2. 按 R 居中 → 3. 工件亮绿环时捏合抓取！</span>
+            <span id="onboarding-text"
+              >快速上手：1. 点右上角「开启摄像头」→ 2. 按 R 居中 → 3. 工件亮绿环时捏合抓取！</span
+            >
             <button id="btn-dismiss-onboarding" class="mini-btn">✕</button>
           </div>
 
@@ -124,8 +153,27 @@
 
         <!-- Right Inspector Sidebar -->
         <aside class="sidebar" id="sidebar">
+          <div id="arcade-ui">
+            <div class="eyebrow"><span id="mission"></span><span id="high"></span></div>
+            <h2 id="title-game"></h2>
+            <p id="goal-game"></p>
+            <div id="cabinet"></div>
+            <div class="arc-mode">
+              <button id="use-pointer" data-t="鼠标 / 触控|Mouse / touch"></button
+              ><button id="use-cam" data-t="手势操控|Webcam"></button>
+            </div>
+            <p id="how"></p>
+            <button class="cta" id="play"></button>
+            <div class="actions">
+              <button id="daily" class="minor"></button
+              ><button id="share" class="minor" data-t="分享挑战 ↗|Share ↗"></button>
+            </div>
+            <label class="toggle-row"
+              ><input type="checkbox" id="ghost" checked /><span data-t="显示最佳轨迹|Race your best run"></span
+            ></label>
+          </div>
           <!-- 1. Control Source, Arm DOF & Grasp Pitch -->
-          <div class="panel">
+          <div class="panel setup">
             <div class="panel-title">
               <span id="lbl-control-mode">控制模式与机械臂配置</span>
               <span class="mono-dim" id="tracker-fps-label">CV: -- Hz</span>
@@ -162,6 +210,42 @@
               <input type="range" id="rng-pitch-deg" min="90" max="180" step="5" value="135" />
             </label>
 
+            <div id="extra-controls">
+              <div class="segmented" id="response">
+                <button data-speed="swift" class="seg-btn" data-t="灵敏|Swift"></button
+                ><button data-speed="balanced" class="seg-btn active" data-t="平衡|Balanced"></button
+                ><button data-speed="precise" class="seg-btn" data-t="精细|Precise"></button>
+              </div>
+              <label class="toggle-row"
+                ><input id="dynamics" type="checkbox" /><span
+                  data-t="刚体道具 · Rapier|Rigid props · Rapier"
+                ></span
+              ></label>
+              <label class="toggle-row"
+                ><input id="surface" type="checkbox" /><span data-t="桌面定高 · 52 mm|Table lock · 52 mm"></span
+              ></label>
+              <details>
+                <summary data-t="腕部与关节微调|Wrist & joint trim"></summary>
+                <select id="arm-select" class="select-input"></select>
+                <label class="slider-row"
+                  ><span data-t="腕部滚转|Wrist roll"></span
+                  ><input id="roll" type="range" min="-180" max="180" value="0"
+                /></label>
+                <label class="slider-row" id="tilt-row"
+                  ><span data-t="法兰倾角|Flange tilt"></span
+                  ><input id="tilt" type="range" min="-55" max="55" value="0"
+                /></label>
+                <label class="slider-row" id="elbow-row"
+                  ><span data-t="肘部旋转|Elbow swivel"></span
+                  ><input id="elbow" type="range" min="-42" max="42" value="0"
+                /></label>
+                <label class="toggle-row"
+                  ><input id="manual" type="checkbox" /><span data-t="直接控制关节|Drive joints directly"></span
+                ></label>
+                <div id="joint-sliders"></div>
+                <button id="clear-motion" class="btn btn-secondary" data-t="恢复跟随|Reset & follow"></button>
+              </details>
+            </div>
             <div class="cam-preview-box">
               <video id="webcam-video" playsinline muted></video>
               <canvas id="webcam-overlay"></canvas>
@@ -176,8 +260,25 @@
               <button id="btn-clutch" class="btn btn-secondary btn-sm">离合</button>
             </div>
 
+            <a
+              class="converter"
+              target="_blank"
+              href="./licenses/mediapipe-notice.txt"
+              rel="noopener"
+              data-t="手部识别在本机完成 · SDK 使用指标说明 ↗|On-device tracking · SDK metrics notice ↗"
+            ></a>
+            <button class="btn btn-secondary" id="fit" data-t="校准手势范围 · 10 秒|Fit my hand · 10 s"></button>
             <select id="sel-camera" class="select-input hidden" title="Select Webcam Device"></select>
 
+            <label class="toggle-row"
+              ><input id="two-hands" type="checkbox" /><span
+                data-t="左手调深度与旋转 · 单臂|Left hand for depth & roll"
+              ></span
+            ></label>
+            <label class="slider-row"
+              ><span data-t="捏合滤波|Pinch damping"></span
+              ><input id="pinch" type="range" min="0" max="1" step=".05" value=".45"
+            /></label>
             <div class="control-grid">
               <label class="toggle-row">
                 <input type="checkbox" id="chk-mirror" checked />
@@ -238,9 +339,9 @@
               <label class="field flex-1">
                 <span class="field-label" id="lbl-format">单条格式</span>
                 <select id="sel-format" class="select-input">
-                  <option value="lerobot-zip" selected>LeRobot v2.1 (.zip)</option>
+                  <option value="lerobot-zip" selected>WebHand V5 (.zip)</option>
                   <option value="npz">NumPy VLA (.npz)</option>
-                  <option value="jsonl">RLDS Steps (.jsonl)</option>
+                  <option value="jsonl">Steps (.jsonl)</option>
                   <option value="csv">Tabular (.csv)</option>
                 </select>
               </label>
@@ -259,7 +360,7 @@
                 <input type="checkbox" id="chk-rgb" checked />
                 <span id="lbl-include-rgb">双视角 RGB</span>
               </label>
-              <select id="sel-rgb-hz" class="select-input" style="width: 98px;">
+              <select id="sel-rgb-hz" class="select-input" style="width: 98px">
                 <option value="0">Sync Hz</option>
                 <option value="30">30 FPS</option>
                 <option value="15" selected>15 FPS</option>
@@ -272,6 +373,36 @@
               <span id="lbl-auto-rand">每次开始新 Episode 自动域随机化</span>
             </label>
 
+            <label class="toggle-row"
+              ><input id="overhead" type="checkbox" /><span data-t="增加顶视相机|Add overhead camera"></span
+            ></label>
+            <label class="toggle-row"
+              ><input id="depth" type="checkbox" /><span data-t="外部相机深度 · 毫米|Exterior depth · mm"></span
+            ></label>
+            <select id="resolution" class="select-input" aria-label="RGB size">
+              <option>320×180</option>
+              <option>224×224</option>
+              <option>640×360</option>
+              <option>640×480</option>
+              <option>1280×720</option>
+            </select>
+            <label class="toggle-row"
+              ><input id="auto-save" type="checkbox" /><span
+                data-t="每 20 秒保存分卷并释放内存|Save & release every 20 s"
+              ></span
+            ></label>
+            <p class="readout" id="capture-info"></p>
+            <a
+              class="converter"
+              href="https://github.com/wu-make/webhand-teleop#datasets"
+              target="_blank"
+              rel="noopener"
+              data-t="转换至 LeRobot v3、HDF5、Zarr ↗|Convert to LeRobot v3, HDF5 & Zarr ↗"
+            ></a>
+            <label class="field"
+              ><span class="field-label" data-t="随机种子 · 留空自动生成|Randomization seed · optional"></span
+              ><input type="text" maxlength="64" class="text-input" id="world-seed" placeholder="e.g. LAB-7"
+            /></label>
             <div class="rec-stats" id="rec-stats">
               <div class="stat-box">
                 <span class="stat-k">Frames</span>
@@ -296,11 +427,13 @@
               <button id="btn-export" class="btn btn-emerald btn-sm" disabled>导出最新</button>
             </div>
 
+            <button class="minor" id="pause-rec" hidden data-t="暂停并保存片段|Pause & keep segment"></button>
             <!-- Recorded Episodes Queue (with Replay & Delete + Batch Export) -->
             <div class="episode-queue hidden" id="episode-queue"></div>
             <button id="btn-export-batch" class="btn btn-primary btn-sm hidden">打包整套数据集 (0 Eps)</button>
           </div>
 
+          <div id="diagnostics" class="panel readout"></div>
           <!-- 3. Real-Time WebSocket Teleop Bridge (MuJoCo / Isaac / ROS2) -->
           <div class="panel">
             <div class="panel-title">
